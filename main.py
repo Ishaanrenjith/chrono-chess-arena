@@ -70,7 +70,7 @@ START_TIME = time.time()
 # ==========================================
 APP_VERSION = "10.0"
 ENV = os.getenv("ENV", "development").strip().lower()
-FIREBASE_PROJECT_ID = os.getenv("FIREBASE_PROJECT_ID", "chess-d94d5")
+FIREBASE_PROJECT_ID = os.getenv("FIREBASE_PROJECT_ID", "chrono-chess")
 ALLOW_FREE_BETA = os.getenv("ALLOW_FREE_BETA", "true").lower() == "true"
 MAX_CHAT_LOGS = int(os.getenv("MAX_CHAT_LOGS", "2000"))
 
