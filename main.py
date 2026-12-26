@@ -47,6 +47,7 @@ from sqlalchemy import (
     JSON,
     String,
     Text,
+    and_,
     create_engine,
     or_,
     text,
@@ -708,7 +709,7 @@ class MatchMessageCreate(BaseModel):
 
 class MessageUpdate(BaseModel):
     read: Optional[bool] = None
-    status: Optional[str] = Field(None, pattern="^(pending|accepted|declined|completed)$")
+    status: Optional[str] = Field(None, pattern="^(pending|accepted|declined|completed|cancelled)$")
     winnerId: Optional[str] = None
     reason: Optional[str] = Field(None, max_length=100)
 
@@ -1155,20 +1156,46 @@ async def create_match_request(
     if msg.senderId == msg.recipientId:
         raise HTTPException(status_code=400, detail="Cannot challenge yourself")
 
+    # Only block if an ACTIVE (pending or accepted) match already exists between these two players.
+    # Previous completed, declined, or cancelled matches never block a rematch or new challenge.
+    active_match = (
+        db.query(DBMessage)
+        .filter(
+            DBMessage.status.in_(["pending", "accepted"]),
+            or_(
+                and_(DBMessage.senderId == msg.senderId, DBMessage.recipientId == msg.recipientId),
+                and_(DBMessage.senderId == msg.recipientId, DBMessage.recipientId == msg.senderId),
+            ),
+        )
+        .first()
+    )
+    if active_match:
+        raise HTTPException(
+            status_code=409,
+            detail="An active challenge or match already exists with this player.",
+        )
+
     payload = _model_to_dict(msg)
+    # Always force a brand-new unique match ID, fresh timestamp, and clean chatLogs for every match/rematch
+    payload["id"] = str(uuid.uuid4())
     payload["status"] = "pending"
     payload["read"] = False
+    payload["chatLogs"] = []
+    payload["timestamp"] = time.time()
+    payload["salt"] = secrets.token_hex(16)
     payload["senderAvatar"] = _sanitize_url(payload.get("senderAvatar"))
     payload["recipientAvatar"] = _sanitize_url(payload.get("recipientAvatar"))
 
     db_msg = DBMessage(**payload)
     db.add(db_msg)
     db.commit()
+    db.refresh(db_msg)
+    formatted = format_message(db_msg)
     await manager.send_personal_message(
-        {"type": "NEW_MATCH_REQUEST", "data": format_message(db_msg)},
+        {"type": "NEW_MATCH_REQUEST", "data": formatted},
         msg.recipientId,
     )
-    return {"status": "success", "messageId": db_msg.id}
+    return {"status": "success", "messageId": db_msg.id, "message": formatted}
 
 
 @app.get("/api/messages/{user_id}")
@@ -1203,7 +1230,7 @@ async def send_chat_log(
     if current_user["uid"] not in (db_msg.senderId, db_msg.recipientId):
         raise HTTPException(status_code=403, detail="Not a participant in this match")
 
-    if db_msg.status in ("declined", "completed"):
+    if db_msg.status in ("declined", "completed", "cancelled"):
         raise HTTPException(
             status_code=400,
             detail=f"Cannot send messages or moves on a {db_msg.status} match",

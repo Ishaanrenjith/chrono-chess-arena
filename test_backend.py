@@ -418,6 +418,136 @@ def test_declined_match_rejects_chat_and_chat_log_cap(client, monkeypatch):
     assert "limit" in capped.json()["detail"].lower()
 
 
+def test_rematch_after_completed_or_declined_and_active_guard(client):
+    uid_a, tok_a = _create_guest_player(client, "AliceRematch")
+    uid_b, tok_b = _create_guest_player(client, "BobRematch")
+
+    # Unlock Ranked mode for both players so ELO updates across both matches
+    assert client.post(f"/api/players/{uid_a}/upgrade", headers=_auth_header(tok_a), json={"tier": "ranked"}).status_code == 200
+    assert client.post(f"/api/players/{uid_b}/upgrade", headers=_auth_header(tok_b), json={"tier": "ranked"}).status_code == 200
+
+    # Match 1: Alice challenges Bob
+    create_1 = client.post(
+        "/api/messages",
+        headers=_auth_header(tok_a),
+        json={
+            "senderId": uid_a,
+            "recipientId": uid_b,
+            "senderName": "AliceRematch",
+            "recipientName": "BobRematch",
+        },
+    )
+    assert create_1.status_code == 200
+    m1_id = create_1.json()["messageId"]
+    assert create_1.json()["message"]["chatLogs"] == []
+
+    # Duplicate active challenge while pending (in either direction) is blocked with 409
+    dup_pending_ab = client.post(
+        "/api/messages",
+        headers=_auth_header(tok_a),
+        json={"senderId": uid_a, "recipientId": uid_b, "senderName": "AliceRematch", "recipientName": "BobRematch"},
+    )
+    assert dup_pending_ab.status_code == 409
+    dup_pending_ba = client.post(
+        "/api/messages",
+        headers=_auth_header(tok_b),
+        json={"senderId": uid_b, "recipientId": uid_a, "senderName": "BobRematch", "recipientName": "AliceRematch"},
+    )
+    assert dup_pending_ba.status_code == 409
+
+    # Bob accepts Match 1; duplicate active challenge while accepted is also blocked with 409
+    assert client.patch(f"/api/messages/{m1_id}", headers=_auth_header(tok_b), json={"status": "accepted"}).status_code == 200
+    dup_accepted = client.post(
+        "/api/messages",
+        headers=_auth_header(tok_a),
+        json={"senderId": uid_a, "recipientId": uid_b, "senderName": "AliceRematch", "recipientName": "BobRematch"},
+    )
+    assert dup_accepted.status_code == 409
+
+    # Play a move on Match 1 and complete it with Alice winning
+    assert (
+        client.post(
+            f"/api/messages/{m1_id}/chat",
+            headers=_auth_header(tok_a),
+            json={"senderId": uid_a, "text": 'MOVE:{"fen":"rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1","w":595,"b":600}'},
+        ).status_code
+        == 200
+    )
+    fin_1 = client.patch(
+        f"/api/messages/{m1_id}",
+        headers=_auth_header(tok_a),
+        json={"status": "completed", "winnerId": uid_a, "reason": "Checkmate"},
+    )
+    assert fin_1.status_code == 200
+    delta_1 = fin_1.json()["eloDelta"]["delta"]
+    assert delta_1 > 0
+    a_after_1 = client.get(f"/api/players/{uid_a}", headers=_auth_header(tok_a)).json()
+    b_after_1 = client.get(f"/api/players/{uid_b}", headers=_auth_header(tok_b)).json()
+    assert a_after_1["elo"] == 1200 + delta_1
+    assert b_after_1["elo"] == 1200 - delta_1
+    assert a_after_1["wins"] == 1 and b_after_1["losses"] == 1
+
+    # Match 2 (Immediate Rematch): Bob challenges Alice immediately after Match 1 completes
+    create_2 = client.post(
+        "/api/messages",
+        headers=_auth_header(tok_b),
+        json={
+            "senderId": uid_b,
+            "recipientId": uid_a,
+            "senderName": "BobRematch",
+            "recipientName": "AliceRematch",
+            "text": "Rematch!",
+        },
+    )
+    assert create_2.status_code == 200
+    m2_id = create_2.json()["messageId"]
+    assert m2_id != m1_id
+    assert create_2.json()["message"]["chatLogs"] == []
+    assert create_2.json()["message"]["status"] == "pending"
+
+    # Alice accepts Match 2, moves happen cleanly, and Bob wins the rematch
+    assert client.patch(f"/api/messages/{m2_id}", headers=_auth_header(tok_a), json={"status": "accepted"}).status_code == 200
+    assert (
+        client.post(
+            f"/api/messages/{m2_id}/chat",
+            headers=_auth_header(tok_b),
+            json={"senderId": uid_b, "text": 'MOVE:{"fen":"rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq d3 0 1","w":599,"b":600}'},
+        ).status_code
+        == 200
+    )
+    fin_2 = client.patch(
+        f"/api/messages/{m2_id}",
+        headers=_auth_header(tok_b),
+        json={"status": "completed", "winnerId": uid_b, "reason": "Checkmate"},
+    )
+    assert fin_2.status_code == 200
+    delta_2 = fin_2.json()["eloDelta"]["delta"]
+    assert delta_2 > 0
+    a_after_2 = client.get(f"/api/players/{uid_a}", headers=_auth_header(tok_a)).json()
+    b_after_2 = client.get(f"/api/players/{uid_b}", headers=_auth_header(tok_b)).json()
+    assert a_after_2["elo"] == a_after_1["elo"] - delta_2
+    assert b_after_2["elo"] == b_after_1["elo"] + delta_2
+    assert a_after_2["wins"] == 1 and a_after_2["losses"] == 1
+    assert b_after_2["wins"] == 1 and b_after_2["losses"] == 1
+
+    # Match 3: cancelled match also allows challenging the same opponent again immediately
+    create_3 = client.post(
+        "/api/messages",
+        headers=_auth_header(tok_a),
+        json={"senderId": uid_a, "recipientId": uid_b, "senderName": "AliceRematch", "recipientName": "BobRematch"},
+    )
+    assert create_3.status_code == 200
+    m3_id = create_3.json()["messageId"]
+    assert client.patch(f"/api/messages/{m3_id}", headers=_auth_header(tok_a), json={"status": "cancelled"}).status_code == 200
+    create_4 = client.post(
+        "/api/messages",
+        headers=_auth_header(tok_a),
+        json={"senderId": uid_a, "recipientId": uid_b, "senderName": "AliceRematch", "recipientName": "BobRematch"},
+    )
+    assert create_4.status_code == 200
+    assert create_4.json()["messageId"] not in (m1_id, m2_id, m3_id)
+
+
 # ==========================================
 # 4. MARKET IMAGE URL & INPUT VALIDATION
 # ==========================================

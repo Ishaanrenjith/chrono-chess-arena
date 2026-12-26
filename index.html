@@ -1011,7 +1011,12 @@
                             <div class="bg-yellow-500/20 p-4 rounded-full mb-4 shadow-[0_0_20px_rgba(234,179,8,0.4)]"><i id="game-over-icon" data-lucide="crown" class="h-12 w-12 text-yellow-500 animate-pulse"></i></div>
                             <h1 id="game-over-title" class="text-5xl sm:text-7xl font-black text-white uppercase tracking-widest mb-2 drop-shadow-2xl text-center px-4">Checkmate</h1>
                             <p class="text-xl sm:text-2xl font-bold text-yellow-500 uppercase tracking-widest mb-8 text-center px-4" id="game-over-subtitle">White Wins</p>
-                            <div class="flex gap-4 pointer-events-auto"><button onclick="app.resetGameAR()" class="bg-yellow-500 text-neutral-950 px-6 py-3 rounded-xl font-black uppercase tracking-wider hover:bg-yellow-400 transition-colors shadow-[0_0_15px_rgba(234,179,8,0.4)]"><i data-lucide="refresh-cw" class="w-5 h-5 inline-block mr-2 -mt-1"></i> Play Again</button><button onclick="app.hideGameOverBanner()" class="bg-neutral-800 text-white px-6 py-3 rounded-xl font-bold uppercase tracking-wider hover:bg-neutral-700 transition-colors border border-neutral-600"><i data-lucide="eye" class="w-5 h-5 inline-block mr-2 -mt-1"></i> View Board</button></div>
+                            <div class="flex flex-wrap justify-center gap-3 sm:gap-4 pointer-events-auto px-4">
+                                <button id="btn-rematch" onclick="app.requestRematch()" class="hidden bg-yellow-500 text-neutral-950 px-6 py-3 rounded-xl font-black uppercase tracking-wider hover:bg-yellow-400 transition-colors shadow-[0_0_15px_rgba(234,179,8,0.4)]"><i data-lucide="swords" class="w-5 h-5 inline-block mr-2 -mt-1"></i> Rematch</button>
+                                <button id="btn-play-again" onclick="app.resetGameAR()" class="bg-yellow-500 text-neutral-950 px-6 py-3 rounded-xl font-black uppercase tracking-wider hover:bg-yellow-400 transition-colors shadow-[0_0_15px_rgba(234,179,8,0.4)]"><i data-lucide="refresh-cw" class="w-5 h-5 inline-block mr-2 -mt-1"></i> Play Again</button>
+                                <button id="btn-gameover-leave" onclick="app.leaveMatch(true)" class="hidden bg-neutral-800 text-neutral-200 px-5 py-3 rounded-xl font-bold uppercase tracking-wider hover:bg-neutral-700 transition-colors border border-neutral-600"><i data-lucide="log-out" class="w-5 h-5 inline-block mr-2 -mt-1"></i> Exit Match</button>
+                                <button onclick="app.hideGameOverBanner()" class="bg-neutral-800 text-white px-6 py-3 rounded-xl font-bold uppercase tracking-wider hover:bg-neutral-700 transition-colors border border-neutral-600"><i data-lucide="eye" class="w-5 h-5 inline-block mr-2 -mt-1"></i> View Board</button>
+                            </div>
                         </div>
                     </div>
 
@@ -1102,7 +1107,10 @@
             if (state.activeGame) {
                 if (btnFind) btnFind.classList.add('hidden');
                 if (btnBot) btnBot.classList.add('hidden');
-                if (btnLeave) { btnLeave.classList.remove('hidden'); btnLeave.innerHTML = 'Resign Match'; }
+                if (btnLeave) {
+                    btnLeave.classList.remove('hidden');
+                    btnLeave.innerHTML = (!state.activeGame.isBot && state.activeGame.resultReported) ? 'Exit Match' : 'Resign Match';
+                }
                 if (btnChat) btnChat.classList.toggle('hidden', !!state.activeGame.isBot);
                 if (btnQuick) btnQuick.classList.toggle('hidden', !!state.activeGame.isBot);
             } else {
@@ -1116,7 +1124,20 @@
 
         app.showGameOverBanner = (timeoutWinner = null, customResult = null) => {
             const banner = getEl('game-over-banner'); const content = getEl('game-over-content'); const title = getEl('game-over-title'); const subtitle = getEl('game-over-subtitle'); const icon = getEl('game-over-icon');
+            const btnRematch = getEl('btn-rematch'); const btnPlayAgain = getEl('btn-play-again'); const btnLeave = getEl('btn-gameover-leave');
             if(banner && content && subtitle && title && icon) {
+                const isOnlineMatch = !!(state.activeGame && !state.activeGame.isBot);
+                if (btnRematch) {
+                    btnRematch.classList.toggle('hidden', !isOnlineMatch);
+                    btnRematch.disabled = false;
+                    btnRematch.innerHTML = `<i data-lucide="swords" class="w-5 h-5 inline-block mr-2 -mt-1"></i> Rematch`;
+                }
+                if (btnPlayAgain) btnPlayAgain.classList.toggle('hidden', isOnlineMatch);
+                if (btnLeave) btnLeave.classList.toggle('hidden', !isOnlineMatch);
+                if (isOnlineMatch && state.activeGame) {
+                    state.activeGame.resultReported = true;
+                    app.syncArenaControls();
+                }
                 if (customResult) {
                     const reason = customResult.reason || 'Match Over';
                     if (customResult.winnerColor) {
@@ -2091,10 +2112,29 @@
         app.restoreActiveGameState = () => {
             if (!state.activeGame || state.activeGame.isBot || !app.ar.game) return;
             const msg = state.messages.find(m => m.id === state.activeGame.id);
-            if (!msg) return;
+
+            // Always reset board, highlights, clocks, and Game Over banner cleanly before applying this specific match's logs
+            app.hideGameOverBanner();
+            clearHighlightsAR();
+            app.ar.game.reset();
+            app.resetClock();
+            app.bot.isThinking = false;
+
+            if (!msg) {
+                syncBoardToGameAR();
+                app.updateGameStatusAR();
+                app.updateClockUI();
+                return;
+            }
+
+            // Preserve opponent metadata on activeGame so Rematch always knows who to challenge
+            const isSender = msg.senderId === state.user?.uid;
+            const oppId = isSender ? msg.recipientId : msg.senderId;
+            const oppName = isSender ? msg.recipientName : msg.senderName;
+            const oppAvatar = isSender ? msg.recipientAvatar : msg.senderAvatar;
+            state.activeGame.opponent = { id: oppId, name: oppName, avatar: oppAvatar, location: msg.location, format: msg.format };
 
             // Update opponent clock label
-            const oppName = msg.senderId === state.user?.uid ? msg.recipientName : msg.senderName;
             const topLabel = getEl('ui-clock-top-label');
             const bottomLabel = getEl('ui-clock-bottom-label');
             if (topLabel && oppName) topLabel.innerText = oppName;
@@ -2121,6 +2161,7 @@
                     app.startClock();
                 }
             } else {
+                syncBoardToGameAR();
                 app.updateGameStatusAR();
                 app.updateClockUI();
             }
@@ -2128,6 +2169,7 @@
             if (msg.status === 'completed') {
                 state.activeGame.resultReported = true;
                 app.stopClock();
+                app.syncArenaControls();
                 app.showGameOverBanner(null, { winnerColor: null, reason: 'Match Completed' });
             } else if (app.ar.game.game_over()) {
                 app.stopClock();
@@ -2252,8 +2294,15 @@
             state.searchInterval = setInterval(async () => {
                 try {
                     await app.fetchPlayers();
+                    await app.fetchMessages();
 
-                    const available = state.players.filter(p => p.isOnline && p.id !== state.user.uid && !p.isIncognito);
+                    // Only exclude opponents with an ACTIVE (pending or accepted) match; old completed/declined/cancelled matches never block rematching
+                    const activeOpponentIds = new Set(
+                        (state.messages || [])
+                            .filter(m => m.status === 'pending' || m.status === 'accepted')
+                            .map(m => (m.senderId === state.user.uid ? m.recipientId : m.senderId))
+                    );
+                    const available = state.players.filter(p => p.isOnline && p.id !== state.user.uid && !p.isIncognito && !activeOpponentIds.has(p.id));
                     const elapsedTime = Date.now() - startTime;
 
                     if (available.length > 0 || elapsedTime >= searchDuration) {
@@ -2262,13 +2311,16 @@
                         if (available.length > 0) {
                             const target = available[Math.floor(Math.random() * available.length)];
                             state.matchFormData = { targetId: target.id, targetName: target.name, targetAvatar: target.avatar, location: 'Auto-Match', time: 'Now', format: 'Standard', text: "Let's play!" };
-                            await app.sendMatchRequest(true); // true = silent send
-                            app.showToast(`Challenge sent to ${target.name}! Waiting for them to accept...`, false);
-                            if(btn) { btn.innerHTML = 'Waiting...'; btn.disabled = true; }
+                            const sent = await app.sendMatchRequest(true); // true = silent send
+                            if (sent) {
+                                app.showToast(`Challenge sent to ${target.name}! Waiting for them to accept...`, false);
+                                if(btn) { btn.innerHTML = 'Waiting...'; btn.disabled = true; }
+                            } else {
+                                app.syncArenaControls();
+                            }
                         } else {
-                            app.showToast("No players found on radar. Try playing the AI!", true);
-                            if(btn) { btn.innerHTML = 'Find Match'; btn.disabled = false; }
-                            if(btnBot) btnBot.classList.remove('hidden');
+                            app.showToast("No available players found on radar. Try playing the AI!", true);
+                            app.syncArenaControls();
                         }
                     }
                 } catch (e) {
@@ -2290,20 +2342,26 @@
 
         app.leaveMatch = async (isRemoteDisconnect = false) => {
             if (state.searchInterval) { clearInterval(state.searchInterval); state.searchInterval = null; }
-            if (state.activeGame && !state.activeGame.isBot && !isRemoteDisconnect) {
+            if (state.activeGame && !state.activeGame.isBot && !isRemoteDisconnect && !state.activeGame.resultReported) {
                 const oppColor = state.activeGame.myColor === 'w' ? 'b' : 'w';
                 await app.reportOnlineMatchResult(oppColor, 'Resignation');
             }
+            const wasCompleted = !!(state.activeGame && state.activeGame.resultReported);
             state.activeGame = null; app.bot.isThinking = false; state.pendingGameId = null;
 
             // Clean Quick Chat UI
             if (state.quickChatOpen) app.toggleQuickChat();
 
+            const topLabel = getEl('ui-clock-top-label');
+            const bottomLabel = getEl('ui-clock-bottom-label');
+            if (topLabel) topLabel.innerText = 'Opponent';
+            if (bottomLabel) bottomLabel.innerText = 'You';
+
             app.syncArenaControls();
             if (app.ar.game) app.resetGameAR(true);
             app.setupBoardForColor('w');
             app.hideGameOverBanner();
-            if (!isRemoteDisconnect) app.showToast("Left the match.", false);
+            if (!isRemoteDisconnect && !wasCompleted) app.showToast("Left the match.", false);
         };
 
         function showLegalMovesAR(square) {
@@ -2711,6 +2769,9 @@
                                 <button data-msg-id="${app.escapeAttr(msg.id)}" onclick="app.openChat(this.dataset.msgId)" class="bg-blue-600 hover:bg-blue-500 text-white font-black px-4 py-2.5 rounded-lg text-sm uppercase transition-colors flex justify-center items-center gap-2"><i data-lucide="message-circle" class="w-4 h-4"></i> Chat</button>
                             ` : ''}
                             ${msg.status === 'pending' && isSender ? `<button disabled class="w-full bg-neutral-800 text-neutral-500 font-bold py-2 rounded-lg text-sm uppercase cursor-not-allowed">Waiting for Response...</button>` : ''}
+                            ${(msg.status === 'completed' || msg.status === 'declined' || msg.status === 'cancelled') ? `
+                                <button data-opp-id="${app.escapeAttr(isSender ? msg.recipientId : msg.senderId)}" data-opp-name="${app.escapeAttr(otherName)}" data-opp-avatar="${app.escapeAttr(otherAvatar)}" onclick="app.challengePlayerById(this.dataset.oppId, this.dataset.oppName, this.dataset.oppAvatar)" class="w-full bg-yellow-500 hover:bg-yellow-400 text-neutral-900 font-black py-2 rounded-lg text-sm uppercase transition-colors flex justify-center items-center gap-2"><i data-lucide="swords" class="w-4 h-4"></i> ${msg.status === 'completed' ? 'Rematch' : 'Challenge Again'}</button>
+                            ` : ''}
                         </div>
                     </div>
                 `;
@@ -3153,20 +3214,17 @@
                         if (updated) { state.activeChat = updated; renderModals(); }
                     }
 
-                    // Auto-start game if a pending match request was accepted
+                    // Auto-start game if a pending match request was accepted, or reset controls if declined/cancelled
                     if (state.pendingGameId) {
-                        const startedMsg = state.messages.find(m => m.id === state.pendingGameId && m.status === 'accepted');
-                        if (startedMsg) {
+                        const pendingMsg = state.messages.find(m => m.id === state.pendingGameId);
+                        if (pendingMsg && pendingMsg.status === 'accepted') {
                             state.pendingGameId = null;
-                            state.activeGame = { id: startedMsg.id, myColor: 'w', isBot: false, resultReported: false };
-                            if (state.mainSubView === 'arena') {
-                                app.setupBoardForColor('w');
-                                app.syncArenaControls();
-                                app.restoreActiveGameState();
-                            } else {
-                                app.setView('arena');
-                            }
+                            app.enterArena(pendingMsg.id, 'w');
                             app.showToast("Opponent accepted! You play as White.", false);
+                        } else if (pendingMsg && (pendingMsg.status === 'declined' || pendingMsg.status === 'cancelled')) {
+                            state.pendingGameId = null;
+                            app.syncArenaControls();
+                            app.showToast("Challenge was declined.", true);
                         }
                     }
 
@@ -3189,7 +3247,7 @@
         app.closeMatchModal = () => { state.matchFormData = null; renderModals(); };
 
         app.sendMatchRequest = async (silent = false) => {
-            if (!state.user || !state.matchFormData) return;
+            if (!state.user || !state.matchFormData) return false;
             const btn = getEl('btn-send-match');
             if (btn) { btn.disabled = true; btn.innerHTML = '<i data-lucide="loader-2" class="w-5 h-5 animate-spin inline"></i> Sending...'; renderIcons(); }
 
@@ -3207,13 +3265,91 @@
                 }
                 const data = await res.json();
                 state.pendingGameId = data.messageId;
+                if (data.message && !state.messages.some(m => m.id === data.message.id)) {
+                    state.messages.unshift(data.message);
+                }
 
                 if (!silent) app.showToast("Challenge sent successfully!", false);
                 app.closeMatchModal();
-                app.fetchMessages();
+                await app.fetchMessages();
+                return true;
             } catch (e) {
-                if (!silent) app.showToast(e.message || "Network error. Challenge not sent.", true);
+                app.showToast(e.message || "Network error. Challenge not sent.", true);
                 if (btn) { btn.disabled = false; btn.innerHTML = 'Send Challenge'; }
+                return false;
+            }
+        };
+
+        app.sendChallenge = app.sendMatchRequest;
+
+        app.challengePlayerById = async (targetId, targetName, targetAvatar) => {
+            if (!state.user || !state.myProfile || !targetId) return false;
+            state.matchFormData = {
+                targetId,
+                targetName: targetName || 'Opponent',
+                targetAvatar: targetAvatar || '',
+                location: 'Arena Rematch',
+                time: 'Now',
+                format: 'Standard Chess',
+                text: 'Rematch! Ready for another game?'
+            };
+            const sent = await app.sendMatchRequest(true);
+            if (sent) {
+                app.showToast(`Challenge sent to ${targetName || 'Opponent'}! Waiting for them to accept...`, false);
+            }
+            return sent;
+        };
+
+        app.requestRematch = async () => {
+            if (!state.user || !state.myProfile || !state.activeGame || state.activeGame.isBot) return;
+            const prevMsg = state.messages.find(m => m.id === state.activeGame.id);
+            const opp = state.activeGame.opponent || (prevMsg ? {
+                id: prevMsg.senderId === state.user.uid ? prevMsg.recipientId : prevMsg.senderId,
+                name: prevMsg.senderId === state.user.uid ? prevMsg.recipientName : prevMsg.senderName,
+                avatar: prevMsg.senderId === state.user.uid ? prevMsg.recipientAvatar : prevMsg.senderAvatar,
+                location: prevMsg.location,
+                format: prevMsg.format
+            } : null);
+
+            if (!opp || !opp.id) {
+                app.showToast("Could not identify opponent for rematch.", true);
+                return;
+            }
+
+            const btn = getEl('btn-rematch');
+            if (btn) {
+                btn.disabled = true;
+                btn.innerHTML = `<i data-lucide="loader-2" class="w-5 h-5 inline-block mr-2 -mt-1 animate-spin"></i> Sending...`;
+                renderIcons();
+            }
+
+            // Ensure the finished match is marked completed before sending the rematch
+            if (prevMsg && prevMsg.status !== 'completed' && !state.activeGame.resultReported) {
+                await app.reportOnlineMatchResult(null, 'Match Completed');
+            }
+
+            state.matchFormData = {
+                targetId: opp.id,
+                targetName: opp.name || 'Opponent',
+                targetAvatar: opp.avatar || '',
+                location: opp.location || 'Arena Rematch',
+                time: 'Now',
+                format: opp.format || 'Standard Chess',
+                text: 'Rematch!'
+            };
+            const sent = await app.sendMatchRequest(true);
+            if (sent) {
+                state.activeGame = null;
+                app.hideGameOverBanner();
+                if (app.ar.game) app.resetGameAR(true);
+                app.syncArenaControls();
+                const btnFind = getEl('btn-find-match');
+                if (btnFind) { btnFind.innerHTML = 'Waiting...'; btnFind.disabled = true; }
+                app.showToast(`Rematch sent to ${opp.name || 'Opponent'}! Waiting for them to accept...`, false);
+            } else if (btn) {
+                btn.disabled = false;
+                btn.innerHTML = `<i data-lucide="swords" class="w-5 h-5 inline-block mr-2 -mt-1"></i> Rematch`;
+                renderIcons();
             }
         };
 
@@ -3235,19 +3371,32 @@
         app.acceptMatch = async (msgId) => {
             const ok = await app.updateMsgStatus(msgId, 'accepted');
             if (!ok) return;
-            state.activeGame = { id: msgId, myColor: 'b', isBot: false, resultReported: false };
-            if (state.mainSubView === 'arena') {
-                app.setupBoardForColor('b');
-                app.syncArenaControls();
-                app.restoreActiveGameState();
-            } else {
-                app.setView('arena');
-            }
+            state.pendingGameId = null;
+            app.enterArena(msgId, 'b');
             app.showToast("Match accepted! You play as Black.", false);
         };
 
         app.enterArena = (msgId, color) => {
-            state.activeGame = { id: msgId, myColor: color, isBot: false, resultReported: false };
+            const msg = state.messages.find(m => m.id === msgId);
+            if (msg && (msg.status === 'declined' || msg.status === 'cancelled')) {
+                app.showToast("This match is no longer active.", true);
+                return;
+            }
+            const isSender = msg ? msg.senderId === state.user?.uid : (color === 'w');
+            const opponent = msg ? {
+                id: isSender ? msg.recipientId : msg.senderId,
+                name: isSender ? msg.recipientName : msg.senderName,
+                avatar: isSender ? msg.recipientAvatar : msg.senderAvatar,
+                location: msg.location,
+                format: msg.format
+            } : null;
+            state.activeGame = {
+                id: msgId,
+                myColor: color,
+                isBot: false,
+                resultReported: msg?.status === 'completed',
+                opponent
+            };
             if (state.mainSubView === 'arena') {
                 app.setupBoardForColor(color);
                 app.syncArenaControls();
