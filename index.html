@@ -282,6 +282,7 @@
             matchFormData: null,
             promotionPending: null,
             searchInterval: null,
+            savedLocalGame: null,
             quickChatOpen: false
         };
 
@@ -1224,6 +1225,19 @@
         }
 
         app.stopAR = () => {
+            // Preserve local / AI game position (PGN + clocks) when switching away to Radar/Inbox/Profile
+            if (app.ar.game && (!state.activeGame || state.activeGame.isBot)) {
+                state.savedLocalGame = {
+                    pgn: app.ar.game.pgn(),
+                    fen: app.ar.game.fen(),
+                    whiteTime: app.clock.whiteTime,
+                    blackTime: app.clock.blackTime,
+                    wasRunning: app.clock.isRunning,
+                    isBot: !!(state.activeGame && state.activeGame.isBot),
+                    myColor: state.activeGame ? state.activeGame.myColor : 'w'
+                };
+            }
+            app.stopClock();
             app.hideGameOverBanner();
             clearHighlightsAR();
             window.removeEventListener('resize', onWindowResizeAR);
@@ -1618,10 +1632,31 @@
             requestShadowUpdate();
 
             app.syncArenaControls();
-            if (state.activeGame) {
+            if (state.activeGame && !state.activeGame.isBot) {
                 app.setupBoardForColor(state.activeGame.myColor);
-                if (!state.activeGame.isBot) {
-                    app.restoreActiveGameState();
+                app.restoreActiveGameState();
+            } else {
+                const saved = state.savedLocalGame;
+                const isBotNow = !!(state.activeGame && state.activeGame.isBot);
+                if (state.activeGame) app.setupBoardForColor(state.activeGame.myColor);
+                if (saved && saved.isBot === isBotNow && (saved.pgn || saved.fen)) {
+                    const loaded = saved.pgn ? app.ar.game.load_pgn(saved.pgn) : false;
+                    if (!loaded && saved.fen) app.ar.game.load(saved.fen);
+                    if (typeof saved.whiteTime === 'number') app.clock.whiteTime = Math.max(0, saved.whiteTime);
+                    if (typeof saved.blackTime === 'number') app.clock.blackTime = Math.max(0, saved.blackTime);
+                    syncBoardToGameAR();
+                    app.updateGameStatusAR();
+                    app.updateClockUI();
+                    if (app.ar.game.history().length > 0) hideSwipeHint();
+                    if (app.ar.game.game_over()) {
+                        app.stopClock();
+                        app.showGameOverBanner();
+                    } else {
+                        if (saved.wasRunning) app.startClock();
+                        if (isBotNow && app.ar.game.turn() !== state.activeGame.myColor) {
+                            app.bot.makeMove();
+                        }
+                    }
                 }
             }
 
@@ -2304,6 +2339,7 @@
 
         app.resetGameAR = (skipToast = false) => {
             if (state.activeGame && !state.activeGame.isBot && !skipToast) return app.showToast("Cannot reset during an online match.");
+            state.savedLocalGame = null;
             app.hideGameOverBanner();
             app.ar.game.reset();
             app.resetClock();
@@ -2479,7 +2515,7 @@
                 await app.reportOnlineMatchResult(oppColor, 'Resignation');
             }
             const wasCompleted = !!(state.activeGame && state.activeGame.resultReported);
-            state.activeGame = null; app.bot.isThinking = false; state.pendingGameId = null;
+            state.activeGame = null; state.savedLocalGame = null; app.bot.isThinking = false; state.pendingGameId = null;
 
             // Clean Quick Chat UI
             if (state.quickChatOpen) app.toggleQuickChat();
@@ -3304,7 +3340,7 @@
                 const wasFirebase = state.user && typeof state.user.getIdToken === 'function';
                 clearSavedGuestSession();
                 if (wasFirebase && auth) await signOut(auth);
-                state.user = null; state.myProfile = null; state.activeGame = null; state.pendingGameId = null;
+                state.user = null; state.myProfile = null; state.activeGame = null; state.savedLocalGame = null; state.pendingGameId = null;
                 app.closeEditor();
                 showOnboardingStep('auth');
                 state.currentView = 'onboarding';
@@ -3550,6 +3586,7 @@
                 location: msg.location,
                 format: msg.format
             } : null;
+            state.savedLocalGame = null;
             state.activeGame = {
                 id: msgId,
                 myColor: color,
