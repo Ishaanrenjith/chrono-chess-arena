@@ -1,0 +1,1864 @@
+# ==============================================================================
+# Chrono Chess Python Backend (FastAPI + SQLAlchemy + SQLite/MySQL/PostgreSQL)
+# Production-Ready "Command Center" Version 10.0
+# ==============================================================================
+
+import asyncio
+import html
+import json
+import logging
+import os
+import random
+import re
+import secrets
+import time
+import urllib.parse
+import uuid
+from collections import defaultdict, deque
+from pathlib import Path
+from typing import Any, Deque, Dict, List, Optional, Tuple
+
+import httpx
+import jwt
+import uvicorn
+from cryptography import x509
+from dotenv import load_dotenv
+from fastapi import (
+    Depends,
+    FastAPI,
+    HTTPException,
+    Query,
+    Request,
+    WebSocket,
+    WebSocketDisconnect,
+)
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import (
+    Boolean,
+    Column,
+    Float,
+    Integer,
+    JSON,
+    String,
+    Text,
+    create_engine,
+    or_,
+    text,
+)
+from sqlalchemy.orm import Session, declarative_base, sessionmaker
+from sqlalchemy.orm.attributes import flag_modified
+
+load_dotenv()
+
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO"),
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+logger = logging.getLogger("chronochess")
+
+BASE_DIR = Path(__file__).resolve().parent
+START_TIME = time.time()
+
+# ==========================================
+# 1. CONFIGURATION (ENVIRONMENT-DRIVEN)
+# ==========================================
+APP_VERSION = "10.0"
+ENV = os.getenv("ENV", "development").strip().lower()
+FIREBASE_PROJECT_ID = os.getenv("FIREBASE_PROJECT_ID", "chess-d94d5")
+ALLOW_FREE_BETA = os.getenv("ALLOW_FREE_BETA", "true").lower() == "true"
+MAX_CHAT_LOGS = int(os.getenv("MAX_CHAT_LOGS", "2000"))
+
+
+def normalize_database_url(url: str) -> str:
+    """Normalize legacy postgres:// URLs to SQLAlchemy-compatible postgresql://."""
+    u = (url or "").strip()
+    if u.startswith("postgres://"):
+        return u.replace("postgres://", "postgresql://", 1)
+    return u
+
+
+def validate_production_env(
+    env: str,
+    secret_key: Optional[str],
+    admin_pass: Optional[str],
+    cors_origins: List[str],
+    database_url: Optional[str] = None,
+) -> None:
+    """Fail fast in production if critical security or database environment variables are missing or unsafe."""
+    if (env or "").strip().lower() != "production":
+        return
+
+    errors: List[str] = []
+    if not (secret_key and secret_key.strip()):
+        errors.append("SECRET_KEY must be set in production")
+    if not (admin_pass and admin_pass.strip()):
+        errors.append("ADMIN_PASS must be set in production")
+    if not (database_url and database_url.strip()):
+        errors.append("DATABASE_URL must be set in production")
+    if not cors_origins or any(origin == "*" for origin in cors_origins):
+        errors.append("CORS_ORIGINS must explicitly list allowed origins (wildcard '*' is forbidden in production)")
+
+    if errors:
+        raise RuntimeError("Invalid production configuration: " + "; ".join(errors))
+
+
+CORS_ORIGINS_RAW = os.getenv("CORS_ORIGINS", "*")
+CORS_ORIGINS = [o.strip() for o in CORS_ORIGINS_RAW.split(",") if o.strip()]
+
+_RAW_SECRET_KEY = os.getenv("SECRET_KEY", "").strip()
+_RAW_ADMIN_PASS = os.getenv("ADMIN_PASS", "").strip()
+_RAW_DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+
+validate_production_env(ENV, _RAW_SECRET_KEY, _RAW_ADMIN_PASS, CORS_ORIGINS, _RAW_DATABASE_URL)
+
+
+# Persistent local secret fallback for signing guest tokens when SECRET_KEY is unset (non-production only)
+def _load_or_create_secret_key() -> str:
+    if _RAW_SECRET_KEY:
+        return _RAW_SECRET_KEY
+    secret_file = BASE_DIR / ".secret_key"
+    try:
+        if secret_file.exists():
+            val = secret_file.read_text(encoding="utf-8").strip()
+            if val:
+                return val
+        val = secrets.token_urlsafe(48)
+        secret_file.write_text(val, encoding="utf-8")
+        return val
+    except Exception:
+        return secrets.token_urlsafe(48)
+
+
+SECRET_KEY = _load_or_create_secret_key()
+
+ADMIN_USERNAME = os.getenv("ADMIN_USER", "admin")
+ADMIN_PASSWORD = _RAW_ADMIN_PASS
+if not ADMIN_PASSWORD:
+    ADMIN_PASSWORD = secrets.token_urlsafe(16)
+    logger.warning(
+        "ADMIN_PASS env var not set. Generated temporary admin password for this session: %s",
+        ADMIN_PASSWORD,
+    )
+ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "")
+
+app = FastAPI(title="Chrono Chess API", version=APP_VERSION)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=CORS_ORIGINS,
+    allow_credentials=False if "*" in CORS_ORIGINS else True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# ==========================================
+# 2. DATABASE SETUP & AUTO-FALLBACK
+# ==========================================
+def _create_db_engine():
+    # Priority 1: Explicit DATABASE_URL (Required in ENV=production; PostgreSQL / MySQL / SQLite)
+    database_url = normalize_database_url(os.getenv("DATABASE_URL", ""))
+    if database_url:
+        connect_args = {"check_same_thread": False} if database_url.startswith("sqlite") else {}
+        eng = create_engine(database_url, pool_pre_ping=True, connect_args=connect_args)
+        with eng.connect():
+            pass
+        logger.info("Connected to database via DATABASE_URL")
+        return eng
+
+    # Priority 2: Explicit MySQL credentials via DB_HOST
+    mysql_host = os.getenv("DB_HOST")
+    if mysql_host:
+        mysql_user = os.getenv("DB_USER", "root")
+        mysql_password = os.getenv("DB_PASS", "")
+        mysql_db = os.getenv("DB_NAME", "localchess_db")
+        mysql_port = os.getenv("DB_PORT", "3306")
+
+        safe_password = urllib.parse.quote_plus(mysql_password)
+        auth_string = f"{mysql_user}:{safe_password}@" if mysql_password else f"{mysql_user}@"
+        server_url = f"mysql+pymysql://{auth_string}{mysql_host}:{mysql_port}/"
+        db_url = f"mysql+pymysql://{auth_string}{mysql_host}:{mysql_port}/{mysql_db}"
+
+        try:
+            server_engine = create_engine(server_url, pool_pre_ping=True, connect_args={"connect_timeout": 5})
+            with server_engine.connect() as conn:
+                conn.execute(text(f"CREATE DATABASE IF NOT EXISTS `{mysql_db}`"))
+            eng = create_engine(db_url, pool_pre_ping=True, connect_args={"connect_timeout": 5})
+            with eng.connect():
+                pass
+            logger.info("MySQL connected successfully (%s/%s)", mysql_host, mysql_db)
+            return eng
+        except Exception as exc:
+            logger.warning("MySQL connection failed (%s). Falling back to SQLite.", exc)
+
+    # Priority 3: Local SQLite (fast, zero-config default)
+    sqlite_path = BASE_DIR / "localchess.db"
+    logger.info("Using local SQLite database at %s", sqlite_path)
+    return create_engine(
+        f"sqlite:///{sqlite_path.as_posix()}",
+        connect_args={"check_same_thread": False},
+    )
+
+
+engine = _create_db_engine()
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+Base = declarative_base()
+
+
+def _now() -> float:
+    return time.time()
+
+
+# --- Database Models ---
+class DBPlayer(Base):
+    __tablename__ = "players"
+    id = Column(String(255), primary_key=True, index=True)
+    name = Column(String(255), default="Player")
+    avatar = Column(String(500), default="")
+    status = Column(String(500), default="Looking for a game!")
+    about = Column(String(1000), default="")
+    baseLocation = Column(String(255), default="Local Area")
+    isOnline = Column(Boolean, default=False)
+    lat = Column(Float, nullable=True)
+    lng = Column(Float, nullable=True)
+    wins = Column(Integer, default=0)
+    losses = Column(Integer, default=0)
+    elo = Column(Integer, default=1200)
+    platform = Column(String(50), default="local")
+    linkedUsername = Column(String(255), default="none")
+    hasRanked = Column(Boolean, default=False)
+    isPremium = Column(Boolean, default=False)
+    isIncognito = Column(Boolean, default=False)
+    updatedAt = Column(Float, default=_now)
+
+
+class DBMessage(Base):
+    __tablename__ = "messages"
+    id = Column(String(255), primary_key=True, index=True)
+    senderId = Column(String(255), index=True)
+    recipientId = Column(String(255), index=True)
+    senderName = Column(String(255))
+    recipientName = Column(String(255))
+    senderAvatar = Column(String(500))
+    recipientAvatar = Column(String(500))
+    text = Column(String(1000))
+    location = Column(String(500))
+    time = Column(String(255))
+    format = Column(String(255))
+    status = Column(String(50), default="pending")
+    read = Column(Boolean, default=False)
+    chatLogs = Column(JSON, default=list)
+    timestamp = Column(Float, default=_now)
+    salt = Column(String(255), default=lambda: secrets.token_hex(16))
+
+
+class DBMarketItem(Base):
+    __tablename__ = "market_items"
+    id = Column(String(255), primary_key=True, index=True)
+    sellerId = Column(String(255), index=True)
+    sellerName = Column(String(255))
+    sellerAvatar = Column(String(500))
+    title = Column(String(255))
+    price = Column(Float)
+    description = Column(String(1000))
+    imageUrl = Column(Text, nullable=True)
+    lat = Column(Float)
+    lng = Column(Float)
+    views = Column(Integer, default=0)
+    interactions = Column(Integer, default=0)
+    timestamp = Column(Float, default=_now)
+
+
+class DBReport(Base):
+    __tablename__ = "reports"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    reporterId = Column(String(255))
+    reportedUserId = Column(String(255))
+    reason = Column(String(255))
+    details = Column(String(2000))
+    timestamp = Column(Float, default=_now)
+
+
+# Create tables & run safe additive migrations
+Base.metadata.create_all(bind=engine)
+
+_READ_COL_QUOTED = "`read`" if engine.dialect.name == "mysql" else '"read"'
+
+_MIGRATIONS = [
+    "ALTER TABLE players ADD COLUMN lat FLOAT",
+    "ALTER TABLE players ADD COLUMN lng FLOAT",
+    "ALTER TABLE players ADD COLUMN wins INTEGER DEFAULT 0",
+    "ALTER TABLE players ADD COLUMN losses INTEGER DEFAULT 0",
+    "ALTER TABLE players ADD COLUMN elo INTEGER DEFAULT 1200",
+    "ALTER TABLE players ADD COLUMN platform VARCHAR(50)",
+    "ALTER TABLE players ADD COLUMN linkedUsername VARCHAR(255)",
+    "ALTER TABLE players ADD COLUMN updatedAt FLOAT",
+    "ALTER TABLE players ADD COLUMN hasRanked BOOLEAN DEFAULT 0",
+    "ALTER TABLE players ADD COLUMN isPremium BOOLEAN DEFAULT 0",
+    "ALTER TABLE players ADD COLUMN isIncognito BOOLEAN DEFAULT 0",
+    "ALTER TABLE market_items ADD COLUMN imageUrl TEXT",
+    "ALTER TABLE market_items ADD COLUMN views INTEGER DEFAULT 0",
+    "ALTER TABLE market_items ADD COLUMN interactions INTEGER DEFAULT 0",
+    "ALTER TABLE messages ADD COLUMN timestamp FLOAT",
+    "ALTER TABLE messages ADD COLUMN chatLogs JSON",
+    f"ALTER TABLE messages ADD COLUMN {_READ_COL_QUOTED} BOOLEAN DEFAULT 0",
+    "ALTER TABLE messages ADD COLUMN format VARCHAR(255)",
+    "ALTER TABLE messages ADD COLUMN salt VARCHAR(255)",
+]
+
+for _query in _MIGRATIONS:
+    try:
+        with engine.begin() as conn:
+            conn.execute(text(_query))
+    except Exception:
+        pass
+
+
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+# ==========================================
+# 3. AUTHENTICATION (FIREBASE RS256 + SIGNED GUEST HS256)
+# ==========================================
+_FIREBASE_CERTS_URL = (
+    "https://www.googleapis.com/robot/v1/metadata/x509/"
+    "securetoken@system.gserviceaccount.com"
+)
+_firebase_cert_cache: Dict[str, Any] = {"certs": {}, "expires_at": 0.0}
+
+
+async def _get_firebase_certs(force_refresh: bool = False) -> Dict[str, str]:
+    now = time.time()
+    if not force_refresh and _firebase_cert_cache["certs"] and now < _firebase_cert_cache["expires_at"]:
+        return _firebase_cert_cache["certs"]
+
+    async with httpx.AsyncClient(timeout=5.0) as client:
+        resp = await client.get(_FIREBASE_CERTS_URL)
+        resp.raise_for_status()
+        certs = resp.json()
+        max_age = 3600
+        cc = resp.headers.get("cache-control", "")
+        for part in cc.split(","):
+            part = part.strip()
+            if part.startswith("max-age="):
+                try:
+                    max_age = max(60, int(part.split("=", 1)[1]))
+                except ValueError:
+                    pass
+        _firebase_cert_cache["certs"] = certs
+        _firebase_cert_cache["expires_at"] = now + max_age
+        return certs
+
+
+def create_guest_token(uid: str) -> str:
+    now = int(time.time())
+    payload = {
+        "sub": uid,
+        "uid": uid,
+        "iss": "chronochess-guest",
+        "iat": now,
+        "exp": now + 60 * 60 * 24 * 30,  # 30 days
+        "is_guest": True,
+    }
+    return jwt.encode(payload, SECRET_KEY, algorithm="HS256")
+
+
+async def verify_auth_token(token: str) -> Dict[str, Any]:
+    if not token:
+        raise HTTPException(status_code=401, detail="Missing authentication token")
+
+    try:
+        header = jwt.get_unverified_header(token)
+    except jwt.PyJWTError:
+        raise HTTPException(status_code=401, detail="Malformed authentication token")
+
+    alg = header.get("alg")
+
+    # 1) Signed Local Guest Token (HS256)
+    if alg == "HS256":
+        try:
+            payload = jwt.decode(
+                token,
+                SECRET_KEY,
+                algorithms=["HS256"],
+                issuer="chronochess-guest",
+            )
+            uid = payload.get("sub") or payload.get("uid")
+            if not uid:
+                raise HTTPException(status_code=401, detail="Invalid guest token payload")
+            return {"uid": uid, "email": None, "is_guest": True}
+        except jwt.PyJWTError:
+            raise HTTPException(status_code=401, detail="Invalid or expired guest session")
+
+    # 2) Firebase ID Token (RS256 verified against Google's public X.509 certs)
+    if alg == "RS256":
+        kid = header.get("kid")
+        if not kid:
+            raise HTTPException(status_code=401, detail="Missing key ID in Firebase token")
+
+        try:
+            certs = await _get_firebase_certs()
+            cert_pem = certs.get(kid)
+            if not cert_pem:
+                certs = await _get_firebase_certs(force_refresh=True)
+                cert_pem = certs.get(kid)
+            if not cert_pem:
+                raise HTTPException(status_code=401, detail="Unknown Firebase signing key")
+
+            cert_obj = x509.load_pem_x509_certificate(cert_pem.encode("utf-8"))
+            public_key = cert_obj.public_key()
+            payload = jwt.decode(
+                token,
+                public_key,
+                algorithms=["RS256"],
+                audience=FIREBASE_PROJECT_ID,
+                issuer=f"https://securetoken.google.com/{FIREBASE_PROJECT_ID}",
+            )
+            uid = payload.get("sub") or payload.get("user_id")
+            if not uid:
+                raise HTTPException(status_code=401, detail="Invalid Firebase token subject")
+            return {
+                "uid": uid,
+                "email": payload.get("email"),
+                "is_guest": payload.get("firebase", {}).get("sign_in_provider") == "anonymous",
+            }
+        except HTTPException:
+            raise
+        except httpx.HTTPError as exc:
+            logger.error("Failed to fetch Firebase public keys: %s", exc)
+            raise HTTPException(status_code=503, detail="Authentication verification unavailable")
+        except jwt.PyJWTError as exc:
+            raise HTTPException(status_code=401, detail=f"Invalid Firebase token: {exc}")
+
+    raise HTTPException(status_code=401, detail="Unsupported token algorithm")
+
+
+async def get_current_user(request: Request) -> Dict[str, Any]:
+    auth_header = request.headers.get("Authorization", "")
+    if not auth_header.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Authorization Bearer token required")
+    token = auth_header.split(" ", 1)[1].strip()
+    return await verify_auth_token(token)
+
+
+async def get_optional_user(request: Request) -> Optional[Dict[str, Any]]:
+    auth_header = request.headers.get("Authorization", "")
+    if not auth_header.startswith("Bearer "):
+        return None
+    token = auth_header.split(" ", 1)[1].strip()
+    try:
+        return await verify_auth_token(token)
+    except HTTPException:
+        return None
+
+
+# ==========================================
+# 4. ERROR LOGGING & VALIDATION HELPERS
+# ==========================================
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    safe_errors = jsonable_encoder(exc.errors())
+    logger.warning("422 validation error on %s: %s", request.url.path, safe_errors)
+    return JSONResponse(status_code=422, content={"detail": safe_errors})
+
+
+_ALLOWED_DATA_IMAGE_RE = re.compile(
+    r"^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=\s]+$"
+)
+
+
+def _sanitize_url(url: Optional[str]) -> str:
+    if not url:
+        return ""
+    u = url.strip()
+    if u.startswith(("https://", "http://")):
+        return u[:500]
+    return ""
+
+
+def _validate_market_image_url(url: Optional[str]) -> str:
+    if url is None or url == "":
+        return ""
+    u = url.strip()
+    if u.startswith(("https://", "http://")):
+        return u
+    if _ALLOWED_DATA_IMAGE_RE.match(u):
+        return u
+    raise ValueError(
+        "imageUrl must start with https://, http://, or data:image/(png|jpeg|webp);base64,"
+    )
+
+
+def _sanitize_market_image_url(url: Optional[str]) -> Optional[str]:
+    if not url:
+        return None
+    try:
+        return _validate_market_image_url(url)
+    except ValueError:
+        return None
+
+
+def _model_to_dict(model: BaseModel, exclude_unset: bool = False) -> dict:
+    if hasattr(model, "model_dump"):
+        return model.model_dump(exclude_unset=exclude_unset)
+    return model.dict(exclude_unset=exclude_unset)
+
+
+# ==========================================
+# 4B. IP-BASED RATE LIMITING
+# ==========================================
+class SlidingWindowRateLimiter:
+    def __init__(self, max_requests: int, window_seconds: int):
+        self.max_requests = max_requests
+        self.window_seconds = window_seconds
+        self._hits: Dict[str, Deque[float]] = defaultdict(deque)
+
+    def check(self, key: str) -> Tuple[bool, int]:
+        now = time.monotonic()
+        cutoff = now - self.window_seconds
+        bucket = self._hits[key]
+        while bucket and bucket[0] <= cutoff:
+            bucket.popleft()
+        if len(bucket) >= self.max_requests:
+            retry_after = max(1, int(self.window_seconds - (now - bucket[0])) + 1)
+            return False, retry_after
+        bucket.append(now)
+        return True, 0
+
+    def reset(self) -> None:
+        self._hits.clear()
+
+
+guest_rate_limiter = SlidingWindowRateLimiter(
+    max_requests=int(os.getenv("RATE_LIMIT_GUEST_MAX", "15")),
+    window_seconds=int(os.getenv("RATE_LIMIT_GUEST_WINDOW", "60")),
+)
+report_rate_limiter = SlidingWindowRateLimiter(
+    max_requests=int(os.getenv("RATE_LIMIT_REPORT_MAX", "10")),
+    window_seconds=int(os.getenv("RATE_LIMIT_REPORT_WINDOW", "60")),
+)
+admin_rate_limiter = SlidingWindowRateLimiter(
+    max_requests=int(os.getenv("RATE_LIMIT_ADMIN_MAX", "30")),
+    window_seconds=int(os.getenv("RATE_LIMIT_ADMIN_WINDOW", "60")),
+)
+
+
+def _get_client_ip(request: Request) -> str:
+    forwarded = request.headers.get("X-Forwarded-For")
+    if forwarded:
+        first_ip = forwarded.split(",")[0].strip()
+        if first_ip:
+            return first_ip
+    if request.client and request.client.host:
+        return request.client.host
+    return "unknown"
+
+
+def _enforce_rate_limit(limiter: SlidingWindowRateLimiter, request: Request) -> None:
+    ip = _get_client_ip(request)
+    allowed, retry_after = limiter.check(ip)
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many requests. Please try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
+def rate_limit_guest(request: Request) -> None:
+    _enforce_rate_limit(guest_rate_limiter, request)
+
+
+def rate_limit_report(request: Request) -> None:
+    _enforce_rate_limit(report_rate_limiter, request)
+
+
+def rate_limit_admin(request: Request) -> None:
+    _enforce_rate_limit(admin_rate_limiter, request)
+
+
+# ==========================================
+# 5. PYDANTIC MODELS
+# ==========================================
+class Coordinates(BaseModel):
+    lat: float = Field(..., ge=-90.0, le=90.0)
+    lng: float = Field(..., ge=-180.0, le=180.0)
+
+
+class PlayerUpdate(BaseModel):
+    name: Optional[str] = Field(None, min_length=1, max_length=60)
+    avatar: Optional[str] = Field(None, max_length=500)
+    status: Optional[str] = Field(None, max_length=200)
+    about: Optional[str] = Field(None, max_length=500)
+    baseLocation: Optional[str] = Field(None, max_length=120)
+    isOnline: Optional[bool] = None
+    isIncognito: Optional[bool] = None
+    coords: Optional[Coordinates] = None
+
+    @field_validator("avatar")
+    @classmethod
+    def validate_avatar(cls, v: Optional[str]) -> Optional[str]:
+        return _sanitize_url(v) if v is not None else v
+
+
+class AdminPlayerUpdate(BaseModel):
+    name: Optional[str] = Field(None, min_length=1, max_length=60)
+    elo: Optional[int] = Field(None, ge=100, le=4000)
+    wins: Optional[int] = Field(None, ge=0)
+    losses: Optional[int] = Field(None, ge=0)
+    status: Optional[str] = Field(None, max_length=200)
+    isPremium: Optional[bool] = None
+    hasRanked: Optional[bool] = None
+
+
+class PlayerCreate(BaseModel):
+    id: str = Field(..., min_length=1, max_length=255)
+    name: Optional[str] = Field("Player", min_length=1, max_length=60)
+    avatar: Optional[str] = Field("", max_length=500)
+    status: Optional[str] = Field("Looking for a game!", max_length=200)
+    about: Optional[str] = Field("", max_length=500)
+    baseLocation: Optional[str] = Field("Local Area", max_length=120)
+    coords: Optional[Coordinates] = None
+    isOnline: Optional[bool] = False
+    isIncognito: Optional[bool] = False
+
+    @field_validator("avatar")
+    @classmethod
+    def validate_avatar(cls, v: Optional[str]) -> str:
+        return _sanitize_url(v) if v else ""
+
+
+class MarketItemCreate(BaseModel):
+    sellerId: str
+    sellerName: str = Field(..., max_length=60)
+    sellerAvatar: str = Field("", max_length=500)
+    title: str = Field(..., min_length=1, max_length=120)
+    price: float = Field(..., ge=0.0, le=1000000.0)
+    description: str = Field("", max_length=1000)
+    imageUrl: str = Field("", max_length=2000000)
+    coords: Coordinates
+
+    @field_validator("imageUrl")
+    @classmethod
+    def validate_image_url(cls, v: str) -> str:
+        return _validate_market_image_url(v)
+
+
+class ChatLog(BaseModel):
+    senderId: str
+    text: str = Field(..., min_length=1, max_length=1000)
+    audioBase64: Optional[str] = None
+    timestamp: float = Field(default_factory=time.time)
+
+
+class MatchMessageCreate(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    senderId: str
+    recipientId: str
+    senderName: str = Field(..., max_length=60)
+    recipientName: str = Field(..., max_length=60)
+    senderAvatar: str = Field("", max_length=500)
+    recipientAvatar: str = Field("", max_length=500)
+    text: str = Field("", max_length=500)
+    location: str = Field("Arena Match", max_length=200)
+    time: str = Field("Now", max_length=100)
+    format: str = Field("10+0 Rapid", max_length=100)
+    status: str = "pending"
+    read: bool = False
+    chatLogs: List[ChatLog] = []
+    timestamp: float = Field(default_factory=_now)
+    salt: str = Field(default_factory=lambda: secrets.token_hex(16))
+
+
+class MessageUpdate(BaseModel):
+    read: Optional[bool] = None
+    status: Optional[str] = Field(None, pattern="^(pending|accepted|declined|completed)$")
+    winnerId: Optional[str] = None
+    reason: Optional[str] = Field(None, max_length=100)
+
+
+class ReportModel(BaseModel):
+    reporterId: str
+    reportedUserId: str
+    reason: str = Field(..., min_length=1, max_length=255)
+    details: str = Field("", max_length=2000)
+
+
+class BroadcastModel(BaseModel):
+    message: str = Field(..., min_length=1, max_length=500)
+
+
+class UpgradeRequest(BaseModel):
+    tier: str = Field(..., pattern="^(pro|ranked)$")
+
+
+# ==========================================
+# 6. WEBSOCKET MANAGER (MULTI-TAB SAFE)
+# ==========================================
+class ConnectionManager:
+    def __init__(self):
+        self.active_connections: Dict[str, WebSocket] = {}
+
+    async def connect(self, user_id: str, websocket: WebSocket):
+        await websocket.accept()
+        old = self.active_connections.get(user_id)
+        self.active_connections[user_id] = websocket
+        if old and old is not websocket:
+            try:
+                await old.close(code=1000, reason="Replaced by newer session")
+            except Exception:
+                pass
+
+    def disconnect(self, user_id: str, websocket: Optional[WebSocket] = None) -> bool:
+        """Returns True only if the active socket for user_id was removed."""
+        current = self.active_connections.get(user_id)
+        if current is None:
+            return False
+        if websocket is not None and current is not websocket:
+            return False
+        del self.active_connections[user_id]
+        return True
+
+    async def send_personal_message(self, message: dict, user_id: str):
+        ws = self.active_connections.get(user_id)
+        if ws:
+            try:
+                await ws.send_json(message)
+            except Exception:
+                pass
+
+    async def broadcast_radar_update(self, player_data: dict):
+        # Never leak incognito user presence to other users
+        if player_data.get("isIncognito"):
+            payload = {"type": "RADAR_UPDATE", "data": {"id": player_data.get("id"), "isOnline": False}}
+        else:
+            payload = {"type": "RADAR_UPDATE", "data": player_data}
+        for uid, connection in list(self.active_connections.items()):
+            if uid != player_data.get("id"):
+                try:
+                    await connection.send_json(payload)
+                except Exception:
+                    pass
+
+    async def broadcast_announcement(self, text_msg: str):
+        for _, connection in list(self.active_connections.items()):
+            try:
+                await connection.send_json({"type": "SERVER_ANNOUNCEMENT", "data": text_msg})
+            except Exception:
+                pass
+
+
+manager = ConnectionManager()
+
+
+def format_player(p: DBPlayer) -> dict:
+    return {
+        "id": p.id,
+        "name": p.name or "Player",
+        "avatar": _sanitize_url(p.avatar)
+        or f"https://api.dicebear.com/9.x/bottts-neutral/svg?seed={urllib.parse.quote(p.id)}&backgroundColor=eab308",
+        "status": p.status or "Looking for a game!",
+        "about": p.about or "",
+        "baseLocation": p.baseLocation or "Local Area",
+        "isOnline": bool(p.isOnline),
+        "coords": {"lat": p.lat, "lng": p.lng} if p.lat is not None and p.lng is not None else None,
+        "wins": p.wins or 0,
+        "losses": getattr(p, "losses", 0) or 0,
+        "elo": p.elo if p.elo is not None else 1200,
+        "platform": p.platform or "local",
+        "linkedUsername": p.linkedUsername or "none",
+        "updatedAt": p.updatedAt or 0,
+        "hasRanked": bool(getattr(p, "hasRanked", False)),
+        "isPremium": bool(getattr(p, "isPremium", False)),
+        "isIncognito": bool(getattr(p, "isIncognito", False)),
+    }
+
+
+def format_message(m: DBMessage) -> dict:
+    return {
+        "id": m.id,
+        "senderId": m.senderId,
+        "recipientId": m.recipientId,
+        "senderName": m.senderName,
+        "recipientName": m.recipientName,
+        "senderAvatar": _sanitize_url(m.senderAvatar),
+        "recipientAvatar": _sanitize_url(m.recipientAvatar),
+        "text": m.text,
+        "location": m.location,
+        "time": m.time,
+        "format": m.format,
+        "status": m.status,
+        "read": bool(m.read),
+        "chatLogs": m.chatLogs or [],
+        "timestamp": m.timestamp,
+        "salt": m.salt,
+    }
+
+
+def format_market_item(i: DBMarketItem) -> dict:
+    return {
+        "id": i.id,
+        "sellerId": i.sellerId,
+        "sellerName": i.sellerName,
+        "sellerAvatar": _sanitize_url(i.sellerAvatar),
+        "title": i.title,
+        "price": i.price,
+        "description": i.description,
+        "imageUrl": _sanitize_market_image_url(getattr(i, "imageUrl", None)),
+        "views": getattr(i, "views", 0) or 0,
+        "interactions": getattr(i, "interactions", 0) or 0,
+        "coords": {"lat": i.lat, "lng": i.lng} if i.lat is not None and i.lng is not None else None,
+        "timestamp": i.timestamp,
+    }
+
+
+# ==========================================
+# 7. ADMIN PANEL SECURITY
+# ==========================================
+security_basic = HTTPBasic()
+
+
+def verify_admin(credentials: HTTPBasicCredentials = Depends(security_basic)):
+    correct_username = secrets.compare_digest(credentials.username, ADMIN_USERNAME)
+    correct_password = secrets.compare_digest(credentials.password, ADMIN_PASSWORD)
+    if not (correct_username and correct_password):
+        raise HTTPException(
+            status_code=401,
+            detail="Incorrect username or password",
+            headers={"WWW-Authenticate": "Basic"},
+        )
+    return credentials.username
+
+
+# ==========================================
+# 8. FRONTEND SERVING & HEALTH CHECK
+# ==========================================
+@app.get("/", include_in_schema=False)
+async def serve_frontend():
+    index_path = BASE_DIR / "index.html"
+    if index_path.exists():
+        return FileResponse(index_path, media_type="text/html")
+    return JSONResponse({"status": "Chrono Chess API Active", "version": APP_VERSION})
+
+
+@app.get("/api/health")
+def health_check(db: Session = Depends(get_db)):
+    db_ok = True
+    try:
+        db.execute(text("SELECT 1"))
+    except Exception:
+        db_ok = False
+    return {
+        "status": "ok" if db_ok else "degraded",
+        "version": APP_VERSION,
+        "database": "connected" if db_ok else "error",
+        "active_connections": len(manager.active_connections),
+        "uptime_seconds": round(time.time() - START_TIME, 1),
+    }
+
+
+# ==========================================
+# 9. AUTH & PUBLIC REST API ENDPOINTS
+# ==========================================
+@app.post("/api/auth/guest")
+async def create_guest_session(_: None = Depends(rate_limit_guest)):
+    """Issues a signed guest JWT so players can join even without Firebase Anonymous Auth."""
+    uid = f"guest_{uuid.uuid4().hex[:16]}"
+    token = create_guest_token(uid)
+    return {"uid": uid, "token": token, "isGuest": True}
+
+
+@app.get("/api/admin/check")
+async def check_admin_status(user: dict = Depends(get_current_user)):
+    is_admin = bool(
+        ADMIN_EMAIL and user.get("email") and user["email"].lower() == ADMIN_EMAIL.lower()
+    )
+    return {"isAdmin": is_admin}
+
+
+@app.get("/api/players/{user_id}")
+async def get_player(
+    user_id: str,
+    db: Session = Depends(get_db),
+    current_user: Optional[dict] = Depends(get_optional_user),
+):
+    db_player = db.query(DBPlayer).filter(DBPlayer.id == user_id).first()
+    if not db_player:
+        raise HTTPException(status_code=404, detail="Player not found")
+    # Hide incognito status/coords from other users
+    data = format_player(db_player)
+    if data["isIncognito"] and (not current_user or current_user["uid"] != user_id):
+        data["isOnline"] = False
+        data["coords"] = None
+    return data
+
+
+@app.post("/api/players")
+async def create_or_update_player(
+    player: PlayerCreate,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    if player.id != current_user["uid"]:
+        raise HTTPException(status_code=403, detail="Cannot create or modify another player's profile")
+
+    try:
+        db_player = db.query(DBPlayer).filter(DBPlayer.id == player.id).first()
+        if not db_player:
+            db_player = DBPlayer(
+                id=player.id,
+                elo=1200,
+                wins=0,
+                losses=0,
+                platform="local",
+                linkedUsername="none",
+                hasRanked=False,
+                isPremium=False,
+                isIncognito=False,
+            )
+            db.add(db_player)
+
+        db_player.name = (player.name or "Player").strip()
+        db_player.avatar = player.avatar or db_player.avatar or (
+            f"https://api.dicebear.com/9.x/bottts-neutral/svg?seed={urllib.parse.quote(player.id)}&backgroundColor=eab308"
+        )
+        db_player.status = (player.status or "Looking for a game!").strip()
+        db_player.about = (player.about or "").strip()
+        db_player.baseLocation = (player.baseLocation or "Local Area").strip()
+        db_player.isOnline = bool(player.isOnline)
+        if db_player.isPremium:
+            db_player.isIncognito = bool(player.isIncognito)
+        db_player.updatedAt = time.time()
+
+        if player.coords:
+            db_player.lat = player.coords.lat
+            db_player.lng = player.coords.lng
+
+        db.commit()
+        db.refresh(db_player)
+        formatted = format_player(db_player)
+        await manager.broadcast_radar_update(formatted)
+        return {"status": "success", "player": formatted}
+    except Exception as exc:
+        db.rollback()
+        logger.exception("Error saving player %s", player.id)
+        raise HTTPException(status_code=500, detail=f"Database save error: {exc}")
+
+
+@app.patch("/api/players/{user_id}")
+async def patch_player(
+    user_id: str,
+    updates: PlayerUpdate,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    if user_id != current_user["uid"]:
+        raise HTTPException(status_code=403, detail="Cannot modify another player's profile")
+
+    db_player = db.query(DBPlayer).filter(DBPlayer.id == user_id).first()
+    if not db_player:
+        raise HTTPException(status_code=404, detail="Player not found")
+
+    update_data = _model_to_dict(updates, exclude_unset=True)
+
+    # Only PRO users may enable Incognito mode
+    if update_data.get("isIncognito") and not db_player.isPremium:
+        raise HTTPException(status_code=403, detail="Incognito mode requires Chrono Chess PRO")
+
+    for key, value in update_data.items():
+        if key == "coords" and value is not None:
+            db_player.lat = value["lat"]
+            db_player.lng = value["lng"]
+        elif hasattr(db_player, key):
+            setattr(db_player, key, value)
+
+    db_player.updatedAt = time.time()
+    try:
+        db.commit()
+        db.refresh(db_player)
+        formatted = format_player(db_player)
+
+        if any(k in update_data for k in ("coords", "isOnline", "isIncognito", "name", "status")):
+            await manager.broadcast_radar_update(formatted)
+
+        return {"status": "success", "player": formatted}
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Database save error: {exc}")
+
+
+@app.post("/api/players/{user_id}/upgrade")
+async def upgrade_player_tier(
+    user_id: str,
+    req: UpgradeRequest,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    if user_id != current_user["uid"]:
+        raise HTTPException(status_code=403, detail="Cannot upgrade another player's account")
+    if not ALLOW_FREE_BETA:
+        raise HTTPException(status_code=402, detail="Paid billing required")
+
+    db_player = db.query(DBPlayer).filter(DBPlayer.id == user_id).first()
+    if not db_player:
+        raise HTTPException(status_code=404, detail="Player not found")
+
+    if req.tier == "pro":
+        db_player.isPremium = True
+        db_player.hasRanked = True
+    elif req.tier == "ranked":
+        db_player.hasRanked = True
+
+    db_player.updatedAt = time.time()
+    db.commit()
+    db.refresh(db_player)
+    formatted = format_player(db_player)
+    await manager.broadcast_radar_update(formatted)
+    return {"status": "success", "player": formatted}
+
+
+@app.get("/api/players")
+async def get_active_players(
+    db: Session = Depends(get_db),
+    current_user: Optional[dict] = Depends(get_optional_user),
+):
+    players = db.query(DBPlayer).order_by(DBPlayer.updatedAt.desc()).limit(500).all()
+    caller_uid = current_user["uid"] if current_user else None
+    result = []
+    for p in players:
+        # Strictly hide incognito users from other players on the server side
+        if getattr(p, "isIncognito", False) and p.id != caller_uid:
+            continue
+        result.append(format_player(p))
+    return result
+
+
+# --- MARKETPLACE ENDPOINTS ---
+@app.post("/api/market")
+async def create_market_item(
+    item: MarketItemCreate,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    if item.sellerId != current_user["uid"]:
+        raise HTTPException(status_code=403, detail="Unauthorized seller ID")
+    try:
+        db_item = DBMarketItem(
+            id=str(uuid.uuid4()),
+            sellerId=item.sellerId,
+            sellerName=item.sellerName,
+            sellerAvatar=_sanitize_url(item.sellerAvatar),
+            title=item.title,
+            price=item.price,
+            description=item.description,
+            imageUrl=item.imageUrl,
+            lat=item.coords.lat,
+            lng=item.coords.lng,
+            timestamp=time.time(),
+        )
+        db.add(db_item)
+        db.commit()
+        db.refresh(db_item)
+        return {"status": "success", "item": format_market_item(db_item)}
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Database save error: {exc}")
+
+
+@app.get("/api/market")
+async def get_market_items(db: Session = Depends(get_db)):
+    items = db.query(DBMarketItem).order_by(DBMarketItem.timestamp.desc()).limit(100).all()
+    return [format_market_item(i) for i in items]
+
+
+@app.get("/api/market/seller/{seller_id}")
+async def get_seller_items(seller_id: str, db: Session = Depends(get_db)):
+    items = (
+        db.query(DBMarketItem)
+        .filter(DBMarketItem.sellerId == seller_id)
+        .order_by(DBMarketItem.timestamp.desc())
+        .all()
+    )
+    return [format_market_item(i) for i in items]
+
+
+@app.post("/api/market/{item_id}/view")
+async def increment_market_view(item_id: str, db: Session = Depends(get_db)):
+    item = db.query(DBMarketItem).filter(DBMarketItem.id == item_id).first()
+    if item:
+        item.views = (getattr(item, "views", 0) or 0) + 1
+        db.commit()
+    return {"status": "success"}
+
+
+@app.delete("/api/market/{item_id}")
+async def delete_market_item(
+    item_id: str,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    item = db.query(DBMarketItem).filter(DBMarketItem.id == item_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Item not found.")
+    if item.sellerId != current_user["uid"]:
+        raise HTTPException(status_code=403, detail="Unauthorized")
+    db.delete(item)
+    db.commit()
+    return {"status": "success"}
+
+
+# --- CHAT / MATCH ENDPOINTS ---
+@app.post("/api/messages")
+async def create_match_request(
+    msg: MatchMessageCreate,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    if msg.senderId != current_user["uid"]:
+        raise HTTPException(status_code=403, detail="Sender ID must match authenticated user")
+    if msg.senderId == msg.recipientId:
+        raise HTTPException(status_code=400, detail="Cannot challenge yourself")
+
+    payload = _model_to_dict(msg)
+    payload["status"] = "pending"
+    payload["read"] = False
+    payload["senderAvatar"] = _sanitize_url(payload.get("senderAvatar"))
+    payload["recipientAvatar"] = _sanitize_url(payload.get("recipientAvatar"))
+
+    db_msg = DBMessage(**payload)
+    db.add(db_msg)
+    db.commit()
+    await manager.send_personal_message(
+        {"type": "NEW_MATCH_REQUEST", "data": format_message(db_msg)},
+        msg.recipientId,
+    )
+    return {"status": "success", "messageId": db_msg.id}
+
+
+@app.get("/api/messages/{user_id}")
+async def get_user_messages(
+    user_id: str,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    if user_id != current_user["uid"]:
+        raise HTTPException(status_code=403, detail="Cannot access another user's inbox")
+    msgs = (
+        db.query(DBMessage)
+        .filter(or_(DBMessage.recipientId == user_id, DBMessage.senderId == user_id))
+        .order_by(DBMessage.timestamp.desc())
+        .limit(100)
+        .all()
+    )
+    return [format_message(m) for m in msgs]
+
+
+@app.post("/api/messages/{msg_id}/chat")
+async def send_chat_log(
+    msg_id: str,
+    chat: ChatLog,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    db_msg = db.query(DBMessage).filter(DBMessage.id == msg_id).first()
+    if not db_msg:
+        raise HTTPException(status_code=404, detail="Match not found")
+
+    if current_user["uid"] not in (db_msg.senderId, db_msg.recipientId):
+        raise HTTPException(status_code=403, detail="Not a participant in this match")
+
+    if db_msg.status in ("declined", "completed"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot send messages or moves on a {db_msg.status} match",
+        )
+
+    current_logs = list(db_msg.chatLogs or [])
+    if len(current_logs) >= MAX_CHAT_LOGS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Match chat log limit ({MAX_CHAT_LOGS}) reached",
+        )
+
+    chat_dict = _model_to_dict(chat)
+    chat_dict["senderId"] = current_user["uid"]
+    chat_dict["timestamp"] = time.time()
+
+    current_logs.append(chat_dict)
+    db_msg.chatLogs = current_logs
+    flag_modified(db_msg, "chatLogs")
+    db.commit()
+
+    target_id = db_msg.recipientId if current_user["uid"] == db_msg.senderId else db_msg.senderId
+    await manager.send_personal_message(
+        {"type": "CHAT_UPDATE", "messageId": msg_id, "chat": chat_dict},
+        target_id,
+    )
+    return {"status": "success"}
+
+
+@app.patch("/api/messages/{msg_id}")
+async def update_message(
+    msg_id: str,
+    updates: MessageUpdate,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    db_msg = db.query(DBMessage).filter(DBMessage.id == msg_id).first()
+    if not db_msg:
+        raise HTTPException(status_code=404, detail="Match not found")
+
+    if current_user["uid"] not in (db_msg.senderId, db_msg.recipientId):
+        raise HTTPException(status_code=403, detail="Not a participant in this match")
+
+    already_completed = db_msg.status == "completed"
+
+    if updates.read is not None:
+        db_msg.read = updates.read
+
+    if updates.status is not None:
+        # Only recipient can accept/decline a pending challenge
+        if updates.status in ("accepted", "declined") and db_msg.status == "pending":
+            if current_user["uid"] != db_msg.recipientId:
+                raise HTTPException(status_code=403, detail="Only the challenged player can accept or decline")
+        if not already_completed:
+            db_msg.status = updates.status
+
+    elo_delta = None
+    if updates.status == "completed" and not already_completed:
+        current_logs = list(db_msg.chatLogs or [])
+        reason_text = updates.reason or "Match concluded"
+
+        if updates.winnerId is not None:
+            if updates.winnerId not in (db_msg.senderId, db_msg.recipientId):
+                raise HTTPException(status_code=400, detail="Winner must be a match participant")
+
+            winner = db.query(DBPlayer).filter(DBPlayer.id == updates.winnerId).first()
+            loser_id = db_msg.senderId if db_msg.recipientId == updates.winnerId else db_msg.recipientId
+            loser = db.query(DBPlayer).filter(DBPlayer.id == loser_id).first()
+
+            if winner and loser:
+                winner.wins = (winner.wins or 0) + 1
+                loser.losses = (loser.losses or 0) + 1
+                current_logs.append(
+                    {
+                        "senderId": "system",
+                        "text": f"🏆 {reason_text}! {winner.name} wins.",
+                        "timestamp": time.time(),
+                    }
+                )
+
+                # Zero-sum ELO calculation for Ranked matches
+                if winner.hasRanked and loser.hasRanked:
+                    k_factor = 32
+                    expected_winner = 1 / (1 + 10 ** (((loser.elo or 1200) - (winner.elo or 1200)) / 400))
+                    win_gain = max(1, int(round(k_factor * (1 - expected_winner))))
+                    winner.elo = (winner.elo or 1200) + win_gain
+                    loser.elo = max(100, (loser.elo or 1200) - win_gain)
+                    elo_delta = {"winnerId": winner.id, "loserId": loser.id, "delta": win_gain}
+                    current_logs.append(
+                        {
+                            "senderId": "system",
+                            "text": f"📈 Ranked Update: {winner.name} (+{win_gain} ELO) | {loser.name} (-{win_gain} ELO)",
+                            "timestamp": time.time(),
+                        }
+                    )
+        else:
+            current_logs.append(
+                {
+                    "senderId": "system",
+                    "text": f"🤝 {reason_text} (Draw).",
+                    "timestamp": time.time(),
+                }
+            )
+
+        db_msg.chatLogs = current_logs
+        flag_modified(db_msg, "chatLogs")
+
+    db.commit()
+    db.refresh(db_msg)
+
+    event_payload = {
+        "type": "MESSAGE_UPDATED",
+        "messageId": db_msg.id,
+        "status": db_msg.status,
+        "winnerId": updates.winnerId if updates.status == "completed" else None,
+        "reason": updates.reason,
+        "eloDelta": elo_delta,
+    }
+    await manager.send_personal_message(event_payload, db_msg.senderId)
+    await manager.send_personal_message(event_payload, db_msg.recipientId)
+    return {"status": "success", "eloDelta": elo_delta}
+
+
+@app.delete("/api/messages/{msg_id}")
+async def delete_message(
+    msg_id: str,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    db_msg = db.query(DBMessage).filter(DBMessage.id == msg_id).first()
+    if not db_msg:
+        raise HTTPException(status_code=404, detail="Match not found")
+    if current_user["uid"] not in (db_msg.senderId, db_msg.recipientId):
+        raise HTTPException(status_code=403, detail="Unauthorized")
+    db.delete(db_msg)
+    db.commit()
+    return {"status": "success"}
+
+
+@app.post("/api/report")
+async def submit_report(
+    report: ReportModel,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+    _: None = Depends(rate_limit_report),
+):
+    payload = _model_to_dict(report)
+    payload["reporterId"] = current_user["uid"]
+    db_report = DBReport(**payload)
+    db.add(db_report)
+    db.commit()
+    return {"status": "Report received."}
+
+
+# ==========================================
+# 10. COMMAND CENTER HTML UI (XSS-HARDENED)
+# ==========================================
+@app.get("/admin", response_class=HTMLResponse)
+async def admin_dashboard(
+    _: None = Depends(rate_limit_admin),
+    db: Session = Depends(get_db),
+    admin_username: str = Depends(verify_admin),
+):
+    total_users = db.query(DBPlayer).count()
+    online_users = db.query(DBPlayer).filter(DBPlayer.isOnline == True).count()
+    total_matches = db.query(DBMessage).count()
+
+    reports = db.query(DBReport).order_by(DBReport.timestamp.desc()).all()
+    players = db.query(DBPlayer).order_by(DBPlayer.updatedAt.desc()).all()
+    matches = db.query(DBMessage).order_by(DBMessage.timestamp.desc()).limit(20).all()
+
+    matches_html = "".join(
+        [
+            f"""
+        <tr class="border-b border-neutral-800 hover:bg-neutral-800 transition">
+            <td class="py-2 px-3 text-xs">{html.escape(m.senderName or '')} ⚔ {html.escape(m.recipientName or '')}</td>
+            <td class="py-2 px-3 text-xs truncate max-w-[150px]">{html.escape(m.location or '')}</td>
+            <td class="py-2 px-3 text-xs"><span class="px-2 py-1 rounded {'bg-yellow-500/20 text-yellow-500' if m.status == 'pending' else 'bg-green-500/20 text-green-500'} font-bold uppercase">{html.escape(m.status or '')}</span></td>
+        </tr>
+        """
+            for m in matches
+        ]
+    )
+
+    reports_html = (
+        "".join(
+            [
+                f"""
+        <div class="bg-neutral-800 p-4 rounded-xl border-l-4 border-red-500 mb-3 shadow-lg">
+            <div class="flex justify-between items-start gap-2">
+                <div class="min-w-0">
+                    <h3 class="font-bold text-red-400 text-sm truncate">Target ID: {html.escape(r.reportedUserId or '')}</h3>
+                    <p class="text-xs text-neutral-400 mt-1"><strong>Reason:</strong> {html.escape(r.reason or '')}</p>
+                    <p class="text-neutral-300 mt-2 text-sm break-words">"{html.escape(r.details or '')}"</p>
+                </div>
+                <button onclick="dismissReport({int(r.id)})" class="bg-neutral-700 hover:bg-neutral-600 text-white px-3 py-1.5 rounded text-xs font-bold transition shrink-0">Dismiss</button>
+            </div>
+        </div>
+        """
+                for r in reports
+            ]
+        )
+        or "<p class='text-neutral-500 italic text-sm'>No active reports.</p>"
+    )
+
+    players_html = ""
+    for p in players:
+        fp = format_player(p)
+        status_color = "text-green-500" if fp["isOnline"] else "text-neutral-600"
+        badges = ""
+        if fp["isPremium"]:
+            badges += "<span class='text-[10px] bg-yellow-500/20 text-yellow-500 px-1 rounded ml-1 font-bold'>PRO</span>"
+        if fp["hasRanked"]:
+            badges += "<span class='text-[10px] bg-blue-500/20 text-blue-400 px-1 rounded ml-1'>Ranked</span>"
+        if fp["isIncognito"]:
+            badges += "<span class='text-[10px] bg-purple-500/20 text-purple-400 px-1 rounded ml-1'>Ghost</span>"
+
+        player_json_attr = html.escape(
+            json.dumps(
+                {
+                    "id": fp["id"],
+                    "name": fp["name"],
+                    "elo": fp["elo"],
+                    "wins": fp["wins"],
+                    "losses": fp["losses"],
+                    "status": fp["status"],
+                }
+            ),
+            quote=True,
+        )
+
+        players_html += f"""
+        <tr class="border-b border-neutral-800 hover:bg-neutral-800 transition">
+            <td class="py-3 px-4 flex items-center gap-3">
+                <div class="w-2 h-2 rounded-full bg-current {status_color}"></div>
+                <img src="{html.escape(fp['avatar'], quote=True)}" class="w-8 h-8 rounded-full border border-neutral-700 bg-neutral-900">
+                <strong class="text-sm">{html.escape(fp['name'])} {badges}</strong>
+            </td>
+            <td class="py-3 px-4 text-xs font-mono text-neutral-500">{html.escape(fp['id'][:12])}...</td>
+            <td class="py-3 px-4 text-sm font-bold text-yellow-500">ELO {fp['elo']} <span class="text-xs text-neutral-400 font-normal">({fp['wins']}W/{fp['losses']}L)</span></td>
+            <td class="py-3 px-4 text-right flex justify-end gap-2">
+                <button data-player="{player_json_attr}" onclick="openEditModalFromBtn(this)" class="bg-blue-600/20 hover:bg-blue-600/40 text-blue-400 border border-blue-600/50 px-3 py-1.5 rounded-lg text-xs font-bold transition">Edit</button>
+                <button data-uid="{html.escape(fp['id'], quote=True)}" onclick="kickUser(this.dataset.uid)" class="bg-yellow-600/20 hover:bg-yellow-600/40 text-yellow-400 border border-yellow-600/50 px-3 py-1.5 rounded-lg text-xs font-bold transition" title="Force Offline">Kick</button>
+                <button data-uid="{html.escape(fp['id'], quote=True)}" onclick="banUser(this.dataset.uid)" class="bg-red-600/20 hover:bg-red-600/40 text-red-400 border border-red-600/50 px-3 py-1.5 rounded-lg text-xs font-bold transition">Ban</button>
+            </td>
+        </tr>
+        """
+
+    page = f"""
+    <!DOCTYPE html>
+    <html lang="en" class="dark">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Chrono Chess Command Center</title>
+        <script src="https://cdn.tailwindcss.com"></script>
+        <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+        <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+        <script>tailwind.config = {{ darkMode: 'class' }}</script>
+        <style>
+            .leaflet-layer, .leaflet-control-zoom-in, .leaflet-control-zoom-out, .leaflet-control-attribution {{
+                filter: invert(100%) hue-rotate(180deg) brightness(95%) contrast(90%);
+            }}
+        </style>
+    </head>
+    <body class="bg-neutral-950 text-neutral-200 font-sans min-h-screen selection:bg-yellow-500/30">
+
+        <nav class="bg-neutral-900 border-b border-neutral-800 p-4 shadow-2xl sticky top-0 z-40">
+            <div class="max-w-7xl mx-auto flex justify-between items-center flex-wrap gap-3">
+                <div class="flex items-center gap-3">
+                    <span class="text-2xl">🌍</span>
+                    <h1 class="text-xl font-black uppercase tracking-wider text-white">Command <span class="text-yellow-500">Center</span></h1>
+                </div>
+                <div class="flex gap-3">
+                    <div class="bg-neutral-950 border border-neutral-800 px-4 py-1.5 rounded-lg text-sm font-bold text-neutral-400">Total: <span class="text-white">{total_users}</span></div>
+                    <div class="bg-green-500/10 border border-green-500/30 px-4 py-1.5 rounded-lg text-sm font-bold text-green-500">Online: <span>{online_users}</span></div>
+                    <div class="bg-blue-500/10 border border-blue-500/30 px-4 py-1.5 rounded-lg text-sm font-bold text-blue-500">Matches: <span>{total_matches}</span></div>
+                </div>
+            </div>
+        </nav>
+
+        <div class="max-w-7xl mx-auto p-6 pt-8 grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div class="lg:col-span-1 flex flex-col gap-6">
+                <div class="bg-neutral-900 rounded-2xl border border-neutral-800 shadow-xl overflow-hidden flex flex-col h-[350px]">
+                    <div class="p-3 bg-neutral-950 border-b border-neutral-800 font-bold text-sm uppercase tracking-wider flex justify-between items-center text-neutral-400">
+                        <span>God's Eye Radar</span>
+                        <div class="w-2 h-2 bg-green-500 rounded-full animate-ping"></div>
+                    </div>
+                    <div id="adminMap" class="flex-1 w-full bg-neutral-800"></div>
+                </div>
+
+                <div class="bg-neutral-900 rounded-2xl border border-neutral-800 p-5 shadow-xl">
+                    <h3 class="font-bold text-sm uppercase tracking-wider mb-4 text-neutral-400">Server Controls</h3>
+                    <div class="mb-5">
+                        <label class="block text-xs font-bold text-neutral-500 mb-2">Global Broadcast Announcement</label>
+                        <div class="flex gap-2">
+                            <input type="text" id="broadcastText" placeholder="Message to all screens..." class="flex-1 bg-neutral-950 border border-neutral-700 rounded-lg p-2 text-sm text-white focus:ring-1 focus:ring-yellow-500 outline-none">
+                            <button onclick="sendBroadcast()" class="bg-yellow-500 hover:bg-yellow-400 text-neutral-950 px-4 py-2 rounded-lg text-sm font-black uppercase transition">Send</button>
+                        </div>
+                    </div>
+
+                    <div class="border-t border-neutral-800 pt-4">
+                        <label class="block text-xs font-bold text-neutral-500 mb-2">Simulation Tools</label>
+                        <button onclick="spawnBots()" class="w-full bg-purple-600/20 hover:bg-purple-600/40 text-purple-400 border border-purple-600/50 py-2.5 rounded-lg text-sm font-bold transition flex justify-center items-center gap-2">
+                            <span>🤖</span> Spawn 5 Test Bots
+                        </button>
+                        <button onclick="clearBots()" class="w-full bg-red-600/20 hover:bg-red-600/40 text-red-400 border border-red-600/50 py-2.5 rounded-lg text-sm font-bold transition flex justify-center items-center gap-2 mt-2">
+                            <span>🗑️</span> Clear All Bots
+                        </button>
+                    </div>
+                </div>
+
+                <div class="bg-neutral-900 rounded-2xl border border-neutral-800 shadow-xl overflow-hidden">
+                    <div class="p-3 bg-neutral-950 border-b border-neutral-800 font-bold text-sm uppercase tracking-wider text-neutral-400">Live Match Surveillance</div>
+                    <div class="max-h-[250px] overflow-y-auto">
+                        <table class="w-full text-left">
+                            <tbody class="divide-y divide-neutral-800">{matches_html}</tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <div class="lg:col-span-2 flex flex-col gap-6">
+                <div class="bg-neutral-900 rounded-2xl border border-neutral-800 shadow-xl p-5">
+                    <h2 class="text-lg font-black mb-4 flex items-center gap-2 text-white"><span class="text-red-500">⚠</span> Moderation Queue</h2>
+                    <div class="max-h-[200px] overflow-y-auto pr-2">{reports_html}</div>
+                </div>
+
+                <div class="bg-neutral-900 rounded-2xl border border-neutral-800 shadow-xl overflow-hidden flex-1">
+                    <div class="p-4 bg-neutral-950 border-b border-neutral-800 font-bold text-sm uppercase tracking-wider flex justify-between text-neutral-400">
+                        <span>👥 Player Database</span>
+                        <span class="text-xs font-normal">v{APP_VERSION}</span>
+                    </div>
+                    <div class="overflow-x-auto max-h-[500px] overflow-y-auto">
+                        <table class="w-full text-left border-collapse whitespace-nowrap">
+                            <thead class="bg-neutral-900 text-neutral-500 sticky top-0 z-10 shadow-sm">
+                                <tr>
+                                    <th class="py-3 px-4 font-bold text-xs uppercase tracking-wider">Player</th>
+                                    <th class="py-3 px-4 font-bold text-xs uppercase tracking-wider">UID</th>
+                                    <th class="py-3 px-4 font-bold text-xs uppercase tracking-wider">Stats</th>
+                                    <th class="py-3 px-4 font-bold text-xs uppercase tracking-wider text-right">Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody>{players_html}</tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div id="editModal" class="hidden fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+            <div class="bg-neutral-900 border border-neutral-800 p-6 rounded-2xl w-full max-w-md shadow-2xl relative">
+                <h3 class="font-black text-xl mb-6 text-white uppercase tracking-wide">Edit Player</h3>
+                <input type="hidden" id="edit-id">
+                <div class="mb-4">
+                    <label class="block text-xs font-bold text-neutral-500 mb-1 uppercase">Display Name</label>
+                    <input type="text" id="edit-name" class="w-full bg-neutral-950 border border-neutral-700 p-3 rounded-xl text-white outline-none">
+                </div>
+                <div class="grid grid-cols-3 gap-3 mb-4">
+                    <div>
+                        <label class="block text-xs font-bold text-neutral-500 mb-1 uppercase">ELO</label>
+                        <input type="number" id="edit-elo" class="w-full bg-neutral-950 border border-neutral-700 p-3 rounded-xl text-white outline-none">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-neutral-500 mb-1 uppercase">Wins</label>
+                        <input type="number" id="edit-wins" class="w-full bg-neutral-950 border border-neutral-700 p-3 rounded-xl text-white outline-none">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-neutral-500 mb-1 uppercase">Losses</label>
+                        <input type="number" id="edit-losses" class="w-full bg-neutral-950 border border-neutral-700 p-3 rounded-xl text-white outline-none">
+                    </div>
+                </div>
+                <div class="mb-6">
+                    <label class="block text-xs font-bold text-neutral-500 mb-1 uppercase">Status Statement</label>
+                    <input type="text" id="edit-status" class="w-full bg-neutral-950 border border-neutral-700 p-3 rounded-xl text-white outline-none">
+                </div>
+                <div class="flex justify-end gap-3 pt-2">
+                    <button onclick="closeEditModal()" class="px-5 py-3 bg-neutral-800 hover:bg-neutral-700 text-white font-bold rounded-xl transition">Cancel</button>
+                    <button onclick="submitEdit()" id="btn-save-edit" class="px-5 py-3 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-xl transition">Save</button>
+                </div>
+            </div>
+        </div>
+
+        <script>
+            const map = L.map('adminMap').setView([43.5460, -80.2436], 12);
+            L.tileLayer('https://{{s}}.tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png', {{ maxZoom: 19 }}).addTo(map);
+
+            function escapeHtml(str) {{
+                return String(str || '').replace(/[&<>"']/g, s => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[s]));
+            }}
+
+            async function loadMapMarkers() {{
+                const res = await fetch('/api/admin/players');
+                if (!res.ok) return;
+                const players = await res.json();
+                const bounds = [];
+                players.forEach(p => {{
+                    if (p.coords && p.coords.lat != null && p.coords.lng != null && p.isOnline) {{
+                        const icon = L.divIcon({{
+                            className: 'bg-transparent',
+                            html: `<div class="w-4 h-4 ${{p.isIncognito ? 'bg-purple-500' : 'bg-green-500'}} border-2 border-white rounded-full shadow-[0_0_10px_rgba(34,197,94,0.8)]"></div>`
+                        }});
+                        L.marker([p.coords.lat, p.coords.lng], {{icon}}).addTo(map)
+                            .bindPopup(`<b class="text-neutral-900">${{escapeHtml(p.name)}}</b><br><span class="text-neutral-600">ELO: ${{p.elo}}</span>`);
+                        bounds.push([p.coords.lat, p.coords.lng]);
+                    }}
+                }});
+                if (bounds.length > 0) map.fitBounds(bounds, {{ padding: [30, 30], maxZoom: 13 }});
+            }}
+            loadMapMarkers();
+
+            async function sendBroadcast() {{
+                const msg = document.getElementById('broadcastText').value.trim();
+                if (!msg) return;
+                await fetch('/api/admin/broadcast', {{
+                    method: 'POST',
+                    headers: {{'Content-Type': 'application/json'}},
+                    body: JSON.stringify({{message: msg}})
+                }});
+                document.getElementById('broadcastText').value = '';
+                alert("Broadcast Sent!");
+            }}
+
+            async function spawnBots() {{
+                const res = await fetch('/api/admin/spawn_bots', {{method: 'POST'}});
+                if (res.ok) window.location.reload();
+            }}
+
+            async function clearBots() {{
+                if (!confirm("Clear all bots?")) return;
+                const res = await fetch('/api/admin/clear_bots', {{method: 'POST'}});
+                if (res.ok) window.location.reload();
+            }}
+
+            async function dismissReport(id) {{
+                if (!confirm("Dismiss report?")) return;
+                const res = await fetch('/api/admin/reports/' + id, {{ method: 'DELETE' }});
+                if (res.ok) window.location.reload();
+            }}
+
+            async function kickUser(id) {{
+                if (!confirm("Force disconnect user?")) return;
+                const res = await fetch('/api/admin/players/' + encodeURIComponent(id) + '/kick', {{ method: 'POST' }});
+                if (res.ok) window.location.reload();
+            }}
+
+            async function banUser(id) {{
+                if (!confirm("Permanently BAN user?")) return;
+                const res = await fetch('/api/admin/players/' + encodeURIComponent(id), {{ method: 'DELETE' }});
+                if (res.ok) window.location.reload();
+            }}
+
+            function openEditModalFromBtn(btn) {{
+                const p = JSON.parse(btn.dataset.player);
+                document.getElementById('edit-id').value = p.id;
+                document.getElementById('edit-name').value = p.name;
+                document.getElementById('edit-elo').value = p.elo;
+                document.getElementById('edit-wins').value = p.wins;
+                document.getElementById('edit-losses').value = p.losses;
+                document.getElementById('edit-status').value = p.status;
+                document.getElementById('editModal').classList.remove('hidden');
+            }}
+
+            function closeEditModal() {{ document.getElementById('editModal').classList.add('hidden'); }}
+
+            async function submitEdit() {{
+                const btn = document.getElementById('btn-save-edit');
+                btn.innerText = "Saving..."; btn.disabled = true;
+                const id = document.getElementById('edit-id').value;
+                const payload = {{
+                    name: document.getElementById('edit-name').value,
+                    elo: parseInt(document.getElementById('edit-elo').value, 10),
+                    wins: parseInt(document.getElementById('edit-wins').value, 10),
+                    losses: parseInt(document.getElementById('edit-losses').value, 10),
+                    status: document.getElementById('edit-status').value
+                }};
+                const res = await fetch('/api/admin/players/' + encodeURIComponent(id), {{
+                    method: 'PATCH',
+                    headers: {{ 'Content-Type': 'application/json' }},
+                    body: JSON.stringify(payload)
+                }});
+                if (res.ok) window.location.reload();
+                else {{ alert("Error saving player"); btn.innerText = "Save"; btn.disabled = false; }}
+            }}
+        </script>
+    </body>
+    </html>
+    """
+    return HTMLResponse(content=page)
+
+
+# ==========================================
+# 11. ADMIN TOOL API ENDPOINTS
+# ==========================================
+@app.get("/api/admin/players")
+async def admin_list_players(db: Session = Depends(get_db), admin: str = Depends(verify_admin)):
+    players = db.query(DBPlayer).order_by(DBPlayer.updatedAt.desc()).limit(500).all()
+    return [format_player(p) for p in players]
+
+
+@app.delete("/api/admin/reports/{report_id}")
+async def dismiss_report(report_id: int, db: Session = Depends(get_db), admin: str = Depends(verify_admin)):
+    report = db.query(DBReport).filter(DBReport.id == report_id).first()
+    if report:
+        db.delete(report)
+        db.commit()
+    return {"status": "success"}
+
+
+@app.delete("/api/admin/players/{user_id}")
+async def ban_player(user_id: str, db: Session = Depends(get_db), admin: str = Depends(verify_admin)):
+    player = db.query(DBPlayer).filter(DBPlayer.id == user_id).first()
+    if player:
+        db.delete(player)
+        db.commit()
+        ws = manager.active_connections.get(user_id)
+        if ws:
+            try:
+                await ws.close(code=1008, reason="Account banned")
+            except Exception:
+                pass
+            manager.disconnect(user_id, ws)
+    return {"status": "success"}
+
+
+@app.post("/api/admin/players/{user_id}/kick")
+async def kick_player(user_id: str, db: Session = Depends(get_db), admin: str = Depends(verify_admin)):
+    player = db.query(DBPlayer).filter(DBPlayer.id == user_id).first()
+    if player:
+        player.isOnline = False
+        db.commit()
+        ws = manager.active_connections.get(user_id)
+        if ws:
+            try:
+                await ws.close(code=1008, reason="Kicked by Admin")
+            except Exception:
+                pass
+            manager.disconnect(user_id, ws)
+        await manager.broadcast_radar_update(format_player(player))
+    return {"status": "success"}
+
+
+@app.patch("/api/admin/players/{user_id}")
+async def admin_update_player(
+    user_id: str,
+    updates: AdminPlayerUpdate,
+    db: Session = Depends(get_db),
+    admin: str = Depends(verify_admin),
+):
+    player = db.query(DBPlayer).filter(DBPlayer.id == user_id).first()
+    if not player:
+        raise HTTPException(status_code=404, detail="Player not found")
+    for field, val in _model_to_dict(updates, exclude_unset=True).items():
+        if hasattr(player, field):
+            setattr(player, field, val)
+    db.commit()
+    db.refresh(player)
+    await manager.broadcast_radar_update(format_player(player))
+    return {"status": "success"}
+
+
+@app.post("/api/admin/broadcast")
+async def broadcast_msg(msg: BroadcastModel, admin: str = Depends(verify_admin)):
+    await manager.broadcast_announcement(msg.message)
+    return {"status": "sent"}
+
+
+@app.post("/api/admin/spawn_bots")
+async def spawn_bots(db: Session = Depends(get_db), admin: str = Depends(verify_admin)):
+    base_lat, base_lng = 43.5460, -80.2436
+    new_bots = []
+    for i in range(5):
+        bot_id = f"bot_{uuid.uuid4().hex[:8]}"
+        bot = DBPlayer(
+            id=bot_id,
+            name=f"ChessBot Alpha {i + 1}",
+            avatar=f"https://api.dicebear.com/9.x/bottts-neutral/svg?seed={bot_id}&backgroundColor=eab308",
+            status="Scanning area for challengers. Beep.",
+            about="Automated radar test bot.",
+            baseLocation="Guelph, ON",
+            isOnline=True,
+            lat=base_lat + random.uniform(-0.005, 0.005),
+            lng=base_lng + random.uniform(-0.005, 0.005),
+            wins=random.randint(0, 20),
+            losses=random.randint(0, 15),
+            elo=random.randint(800, 2200),
+            platform="chesscom",
+            linkedUsername="chessbot",
+            hasRanked=random.choice([True, False]),
+            isPremium=random.choice([True, False]),
+            isIncognito=False,
+            updatedAt=time.time(),
+        )
+        db.add(bot)
+        new_bots.append(bot)
+    db.commit()
+
+    for b in new_bots:
+        await manager.broadcast_radar_update(format_player(b))
+    return {"status": "spawned", "count": len(new_bots)}
+
+
+@app.post("/api/admin/clear_bots")
+async def clear_bots(db: Session = Depends(get_db), admin: str = Depends(verify_admin)):
+    bots = db.query(DBPlayer).filter(DBPlayer.id.like("bot_%")).all()
+    for b in bots:
+        b.isOnline = False
+        await manager.broadcast_radar_update(format_player(b))
+        db.delete(b)
+    db.commit()
+    return {"status": "cleared"}
+
+
+# ==========================================
+# 12. WEBSOCKET ENDPOINT (AUTHENTICATED & RACE-CONDITION SAFE)
+# ==========================================
+@app.websocket("/ws/{user_id}")
+async def websocket_endpoint(
+    websocket: WebSocket,
+    user_id: str,
+    token: Optional[str] = Query(default=None),
+):
+    # Verify token matches user_id
+    try:
+        user = await verify_auth_token(token or "")
+        if user["uid"] != user_id:
+            await websocket.close(code=1008, reason="Forbidden")
+            return
+    except HTTPException:
+        await websocket.close(code=1008, reason="Unauthorized")
+        return
+
+    await manager.connect(user_id, websocket)
+    try:
+        while True:
+            data = await websocket.receive_json()
+            if data.get("type") == "GPS_PING":
+                coords = data.get("coords") or {}
+                lat = coords.get("lat")
+                lng = coords.get("lng")
+                if (
+                    isinstance(lat, (int, float))
+                    and isinstance(lng, (int, float))
+                    and -90.0 <= lat <= 90.0
+                    and -180.0 <= lng <= 180.0
+                ):
+                    db = SessionLocal()
+                    formatted_player = None
+                    try:
+                        db_player = db.query(DBPlayer).filter(DBPlayer.id == user_id).first()
+                        if db_player:
+                            db_player.lat = float(lat)
+                            db_player.lng = float(lng)
+                            db_player.updatedAt = time.time()
+                            db.commit()
+                            formatted_player = format_player(db_player)
+                    finally:
+                        db.close()
+
+                    if formatted_player:
+                        await manager.broadcast_radar_update(formatted_player)
+
+    except WebSocketDisconnect:
+        removed_active = manager.disconnect(user_id, websocket)
+        if removed_active:
+            db = SessionLocal()
+            formatted_player = None
+            try:
+                db_player = db.query(DBPlayer).filter(DBPlayer.id == user_id).first()
+                if db_player and db_player.isOnline:
+                    db_player.isOnline = False
+                    db.commit()
+                    formatted_player = format_player(db_player)
+            finally:
+                db.close()
+
+            if formatted_player:
+                asyncio.create_task(manager.broadcast_radar_update(formatted_player))
+
+
+if __name__ == "__main__":
+    port = int(os.getenv("PORT", "8000"))
+    host = os.getenv("HOST", "0.0.0.0")
+    uvicorn.run(app, host=host, port=port)

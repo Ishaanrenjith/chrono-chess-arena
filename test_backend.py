@@ -1,0 +1,532 @@
+import base64
+import os
+import tempfile
+from pathlib import Path
+
+import pytest
+
+# Configure isolated test environment BEFORE importing main so tests never touch localchess.db or .secret_key
+_TEST_DB_DIR = tempfile.TemporaryDirectory()
+_TEST_DB_PATH = Path(_TEST_DB_DIR.name) / "test_chronochess.db"
+
+os.environ["ENV"] = "development"
+os.environ["DATABASE_URL"] = f"sqlite:///{_TEST_DB_PATH.as_posix()}"
+os.environ["SECRET_KEY"] = "test-secret-key-for-pytest-only-1234567890"
+os.environ["ADMIN_USER"] = "admin"
+os.environ["ADMIN_PASS"] = "test-admin-password"
+os.environ["CORS_ORIGINS"] = "http://localhost:8000"
+os.environ["ALLOW_FREE_BETA"] = "true"
+
+from fastapi.testclient import TestClient
+
+import main
+
+
+@pytest.fixture(scope="session", autouse=True)
+def cleanup_test_db():
+    yield
+    main.engine.dispose()
+    _TEST_DB_DIR.cleanup()
+
+
+@pytest.fixture(autouse=True)
+def clean_state():
+    """Reset database tables and rate limiters before each test."""
+    main.Base.metadata.drop_all(bind=main.engine)
+    main.Base.metadata.create_all(bind=main.engine)
+    main.guest_rate_limiter.reset()
+    main.report_rate_limiter.reset()
+    main.admin_rate_limiter.reset()
+    main.manager.active_connections.clear()
+    yield
+
+
+@pytest.fixture
+def client():
+    with TestClient(main.app) as c:
+        yield c
+
+
+def _auth_header(token: str) -> dict:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _basic_auth_header(user: str, password: str) -> dict:
+    raw = base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
+    return {"Authorization": f"Basic {raw}"}
+
+
+def _create_guest_player(client: TestClient, name: str, ranked: bool = False, pro: bool = False):
+    guest_res = client.post("/api/auth/guest")
+    assert guest_res.status_code == 200
+    guest = guest_res.json()
+    uid, token = guest["uid"], guest["token"]
+
+    res = client.post(
+        "/api/players",
+        headers=_auth_header(token),
+        json={
+            "id": uid,
+            "name": name,
+            "status": "Ready to play",
+            "baseLocation": "Test City",
+            "isOnline": True,
+            "coords": {"lat": 43.546, "lng": -80.243},
+        },
+    )
+    assert res.status_code == 200
+
+    if pro:
+        up = client.post(
+            f"/api/players/{uid}/upgrade",
+            headers=_auth_header(token),
+            json={"tier": "pro"},
+        )
+        assert up.status_code == 200
+    elif ranked:
+        up = client.post(
+            f"/api/players/{uid}/upgrade",
+            headers=_auth_header(token),
+            json={"tier": "ranked"},
+        )
+        assert up.status_code == 200
+
+    return uid, token
+
+
+# ==========================================
+# 1. HEALTH, STATIC SERVING & PRODUCTION ENV VALIDATION
+# ==========================================
+def test_health_and_frontend_served(client):
+    health = client.get("/api/health")
+    assert health.status_code == 200
+    data = health.json()
+    assert data["status"] == "ok"
+    assert data["database"] == "connected"
+
+    home = client.get("/")
+    assert home.status_code == 200
+    assert "text/html" in home.headers["content-type"]
+    assert "Chrono Chess" in home.text
+
+
+def test_production_env_validation_fails_fast():
+    # Missing all required production values
+    with pytest.raises(RuntimeError, match="SECRET_KEY"):
+        main.validate_production_env("production", "", "", ["*"], "")
+
+    # Missing SECRET_KEY
+    with pytest.raises(RuntimeError, match="SECRET_KEY"):
+        main.validate_production_env(
+            "production", "", "strong-pass", ["https://chronochess.app"], "postgresql://u:p@db/c"
+        )
+
+    # Missing ADMIN_PASS
+    with pytest.raises(RuntimeError, match="ADMIN_PASS"):
+        main.validate_production_env(
+            "production", "strong-secret", "", ["https://chronochess.app"], "postgresql://u:p@db/c"
+        )
+
+    # Missing DATABASE_URL
+    with pytest.raises(RuntimeError, match="DATABASE_URL"):
+        main.validate_production_env(
+            "production", "strong-secret", "strong-pass", ["https://chronochess.app"], ""
+        )
+
+    # Wildcard CORS forbidden in production
+    with pytest.raises(RuntimeError, match="CORS_ORIGINS"):
+        main.validate_production_env(
+            "production", "strong-secret", "strong-pass", ["*"], "postgresql://u:p@db/c"
+        )
+
+    with pytest.raises(RuntimeError, match="CORS_ORIGINS"):
+        main.validate_production_env(
+            "production",
+            "strong-secret",
+            "strong-pass",
+            ["https://chronochess.app", "*"],
+            "postgresql://u:p@db/c",
+        )
+
+    # Empty CORS_ORIGINS forbidden in production
+    with pytest.raises(RuntimeError, match="CORS_ORIGINS"):
+        main.validate_production_env(
+            "production", "strong-secret", "strong-pass", [], "postgresql://u:p@db/c"
+        )
+
+    # Valid production configuration passes
+    main.validate_production_env(
+        "production",
+        "strong-secret",
+        "strong-pass",
+        ["https://chronochess.app"],
+        "postgresql://u:p@db/c",
+    )
+
+    # Non-production allows defaults
+    main.validate_production_env("development", "", "", ["*"], "")
+
+    # postgres:// normalization
+    assert main.normalize_database_url("postgres://user:pass@host:5432/db") == "postgresql://user:pass@host:5432/db"
+    assert main.normalize_database_url("postgresql://user:pass@host:5432/db") == "postgresql://user:pass@host:5432/db"
+
+
+# ==========================================
+# 2. AUTHENTICATION, GUEST TOKENS & AUTHORIZATION
+# ==========================================
+def test_guest_token_and_auth_enforcement(client):
+    # Unauthenticated write is rejected
+    unauth = client.post("/api/players", json={"id": "someone", "name": "Hacker"})
+    assert unauth.status_code == 401
+
+    # Malformed token is rejected
+    bad_tok = client.post(
+        "/api/players",
+        headers=_auth_header("not.a.valid.jwt"),
+        json={"id": "someone", "name": "Hacker"},
+    )
+    assert bad_tok.status_code == 401
+
+    # Guest token works for own profile
+    uid_a, tok_a = _create_guest_player(client, "Alice")
+    uid_b, tok_b = _create_guest_player(client, "Bob")
+
+    # Cross-user profile modification is forbidden
+    hijack = client.patch(
+        f"/api/players/{uid_a}",
+        headers=_auth_header(tok_b),
+        json={"name": "Pwned"},
+    )
+    assert hijack.status_code == 403
+
+    # Cross-user inbox read is forbidden
+    snoop = client.get(f"/api/messages/{uid_a}", headers=_auth_header(tok_b))
+    assert snoop.status_code == 403
+
+
+def test_incognito_requires_pro_and_hides_player(client):
+    uid_a, tok_a = _create_guest_player(client, "Alice", pro=False)
+    uid_b, tok_b = _create_guest_player(client, "Bob", pro=True)
+
+    # Non-PRO user cannot enable incognito
+    denied = client.patch(
+        f"/api/players/{uid_a}",
+        headers=_auth_header(tok_a),
+        json={"isIncognito": True},
+    )
+    assert denied.status_code == 403
+
+    # PRO user can enable incognito
+    ok = client.patch(
+        f"/api/players/{uid_b}",
+        headers=_auth_header(tok_b),
+        json={"isIncognito": True},
+    )
+    assert ok.status_code == 200
+
+    # Alice cannot see incognito Bob in /api/players
+    list_for_alice = client.get("/api/players", headers=_auth_header(tok_a)).json()
+    assert all(p["id"] != uid_b for p in list_for_alice)
+
+    # Bob still sees himself
+    list_for_bob = client.get("/api/players", headers=_auth_header(tok_b)).json()
+    assert any(p["id"] == uid_b for p in list_for_bob)
+
+
+# ==========================================
+# 3. MATCH LIFECYCLE, CHAT RESTRICTIONS & ELO INTEGRITY
+# ==========================================
+def test_match_lifecycle_chat_guards_and_elo(client):
+    uid_w, tok_w = _create_guest_player(client, "WhitePlayer", ranked=True)
+    uid_b, tok_b = _create_guest_player(client, "BlackPlayer", ranked=True)
+    uid_c, tok_c = _create_guest_player(client, "Spectator")
+
+    # Cannot challenge self
+    self_challenge = client.post(
+        "/api/messages",
+        headers=_auth_header(tok_w),
+        json={
+            "senderId": uid_w,
+            "recipientId": uid_w,
+            "senderName": "WhitePlayer",
+            "recipientName": "WhitePlayer",
+        },
+    )
+    assert self_challenge.status_code == 400
+
+    # Create valid match request
+    create_res = client.post(
+        "/api/messages",
+        headers=_auth_header(tok_w),
+        json={
+            "senderId": uid_w,
+            "recipientId": uid_b,
+            "senderName": "WhitePlayer",
+            "recipientName": "BlackPlayer",
+            "location": "Arena",
+            "time": "Now",
+            "format": "10+0",
+            "text": "Good luck!",
+        },
+    )
+    assert create_res.status_code == 200
+    msg_id = create_res.json()["messageId"]
+
+    # Sender cannot accept their own challenge
+    self_accept = client.patch(
+        f"/api/messages/{msg_id}",
+        headers=_auth_header(tok_w),
+        json={"status": "accepted"},
+    )
+    assert self_accept.status_code == 403
+
+    # Recipient accepts challenge
+    accept = client.patch(
+        f"/api/messages/{msg_id}",
+        headers=_auth_header(tok_b),
+        json={"status": "accepted", "read": True},
+    )
+    assert accept.status_code == 200
+
+    # Non-participant cannot post chat/moves
+    intruder = client.post(
+        f"/api/messages/{msg_id}/chat",
+        headers=_auth_header(tok_c),
+        json={"senderId": uid_c, "text": "FEN:fake"},
+    )
+    assert intruder.status_code == 403
+
+    # Participant can post move
+    move_res = client.post(
+        f"/api/messages/{msg_id}/chat",
+        headers=_auth_header(tok_w),
+        json={"senderId": uid_w, "text": "FEN:rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"},
+    )
+    assert move_res.status_code == 200
+
+    # Invalid winnerId rejected
+    bad_winner = client.patch(
+        f"/api/messages/{msg_id}",
+        headers=_auth_header(tok_w),
+        json={"status": "completed", "winnerId": uid_c},
+    )
+    assert bad_winner.status_code == 400
+
+    # Complete match with White as winner
+    comp = client.patch(
+        f"/api/messages/{msg_id}",
+        headers=_auth_header(tok_w),
+        json={"status": "completed", "winnerId": uid_w, "reason": "Checkmate"},
+    )
+    assert comp.status_code == 200
+    delta = comp.json()["eloDelta"]["delta"]
+    assert delta == 16  # Equal 1200 ELO with K=32 -> +16 / -16
+
+    # Re-completing match is idempotent (no ELO farming)
+    comp_again = client.patch(
+        f"/api/messages/{msg_id}",
+        headers=_auth_header(tok_w),
+        json={"status": "completed", "winnerId": uid_w, "reason": "Checkmate"},
+    )
+    assert comp_again.status_code == 200
+    assert comp_again.json()["eloDelta"] is None
+
+    white_profile = client.get(f"/api/players/{uid_w}").json()
+    black_profile = client.get(f"/api/players/{uid_b}").json()
+    assert white_profile["elo"] == 1216
+    assert white_profile["wins"] == 1
+    assert white_profile["losses"] == 0
+    assert black_profile["elo"] == 1184
+    assert black_profile["wins"] == 0
+    assert black_profile["losses"] == 1
+
+    # Posting chats/moves to a completed match is rejected
+    late_chat = client.post(
+        f"/api/messages/{msg_id}/chat",
+        headers=_auth_header(tok_w),
+        json={"senderId": uid_w, "text": "Too late"},
+    )
+    assert late_chat.status_code == 400
+
+
+def test_declined_match_rejects_chat_and_chat_log_cap(client, monkeypatch):
+    uid_w, tok_w = _create_guest_player(client, "White")
+    uid_b, tok_b = _create_guest_player(client, "Black")
+
+    # Match 1: declined match rejects chat
+    m1 = client.post(
+        "/api/messages",
+        headers=_auth_header(tok_w),
+        json={
+            "senderId": uid_w,
+            "recipientId": uid_b,
+            "senderName": "White",
+            "recipientName": "Black",
+        },
+    ).json()["messageId"]
+    assert (
+        client.patch(
+            f"/api/messages/{m1}",
+            headers=_auth_header(tok_b),
+            json={"status": "declined"},
+        ).status_code
+        == 200
+    )
+    declined_chat = client.post(
+        f"/api/messages/{m1}/chat",
+        headers=_auth_header(tok_w),
+        json={"senderId": uid_w, "text": "hello?"},
+    )
+    assert declined_chat.status_code == 400
+
+    # Match 2: chat log cap enforced
+    monkeypatch.setattr(main, "MAX_CHAT_LOGS", 2)
+    m2 = client.post(
+        "/api/messages",
+        headers=_auth_header(tok_w),
+        json={
+            "senderId": uid_w,
+            "recipientId": uid_b,
+            "senderName": "White",
+            "recipientName": "Black",
+        },
+    ).json()["messageId"]
+    client.patch(f"/api/messages/{m2}", headers=_auth_header(tok_b), json={"status": "accepted"})
+
+    assert (
+        client.post(
+            f"/api/messages/{m2}/chat",
+            headers=_auth_header(tok_w),
+            json={"senderId": uid_w, "text": "msg 1"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/api/messages/{m2}/chat",
+            headers=_auth_header(tok_b),
+            json={"senderId": uid_b, "text": "msg 2"},
+        ).status_code
+        == 200
+    )
+    capped = client.post(
+        f"/api/messages/{m2}/chat",
+        headers=_auth_header(tok_w),
+        json={"senderId": uid_w, "text": "msg 3"},
+    )
+    assert capped.status_code == 400
+    assert "limit" in capped.json()["detail"].lower()
+
+
+# ==========================================
+# 4. MARKET IMAGE URL & INPUT VALIDATION
+# ==========================================
+@pytest.mark.parametrize(
+    "image_url,expected_status",
+    [
+        ("https://example.com/board.png", 200),
+        ("http://example.com/board.jpg", 200),
+        ("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAUA", 200),
+        ("data:image/jpeg;base64,/9j/4AAQSkZJRg==", 200),
+        ("data:image/webp;base64,UklGRh4AAABXRUJQ", 200),
+        ("", 200),
+        ("javascript:alert(1)", 422),
+        ("data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=", 422),
+        ("data:text/html;base64,PHNjcmlwdD4=", 422),
+        ("ftp://example.com/board.png", 422),
+    ],
+)
+def test_market_item_image_url_validation(client, image_url, expected_status):
+    uid, token = _create_guest_player(client, "Seller")
+    res = client.post(
+        "/api/market",
+        headers=_auth_header(token),
+        json={
+            "sellerId": uid,
+            "sellerName": "Seller",
+            "sellerAvatar": "https://example.com/avatar.png",
+            "title": "Staunton Chess Set",
+            "price": 49.99,
+            "description": "Weighted wooden pieces",
+            "imageUrl": image_url,
+            "coords": {"lat": 43.54, "lng": -80.24},
+        },
+    )
+    assert res.status_code == expected_status
+
+
+# ==========================================
+# 5. IP-BASED RATE LIMITING
+# ==========================================
+def test_rate_limiting_guest_report_and_admin(client, monkeypatch):
+    # Tighten limits for fast deterministic testing
+    monkeypatch.setattr(main.guest_rate_limiter, "max_requests", 2)
+    monkeypatch.setattr(main.report_rate_limiter, "max_requests", 2)
+    monkeypatch.setattr(main.admin_rate_limiter, "max_requests", 2)
+
+    # /api/auth/guest rate limit
+    assert client.post("/api/auth/guest").status_code == 200
+    g2 = client.post("/api/auth/guest")
+    assert g2.status_code == 200
+    limited_guest = client.post("/api/auth/guest")
+    assert limited_guest.status_code == 429
+    assert "Retry-After" in limited_guest.headers
+
+    # /api/report rate limit
+    uid, token = g2.json()["uid"], g2.json()["token"]
+    report_payload = {
+        "reporterId": uid,
+        "reportedUserId": "other_user",
+        "reason": "Spam",
+        "details": "Repeated challenges",
+    }
+    assert client.post("/api/report", headers=_auth_header(token), json=report_payload).status_code == 200
+    assert client.post("/api/report", headers=_auth_header(token), json=report_payload).status_code == 200
+    limited_report = client.post("/api/report", headers=_auth_header(token), json=report_payload)
+    assert limited_report.status_code == 429
+
+    # /admin rate limit (triggers even on unauthorized attempts)
+    bad_admin = _basic_auth_header("admin", "wrong-password")
+    assert client.get("/admin", headers=bad_admin).status_code == 401
+    assert client.get("/admin", headers=bad_admin).status_code == 401
+    limited_admin = client.get("/admin", headers=bad_admin)
+    assert limited_admin.status_code == 429
+
+
+# ==========================================
+# 6. ADMIN AUTH, XSS ESCAPING & WEBSOCKET AUTH
+# ==========================================
+def test_admin_auth_and_xss_escaping(client):
+    uid, token = _create_guest_player(client, "<script>alert('xss')</script>")
+
+    # Rejects wrong credentials
+    assert client.get("/admin", headers=_basic_auth_header("admin", "bad")).status_code == 401
+
+    # Accepts valid credentials and escapes malicious name
+    ok = client.get("/admin", headers=_basic_auth_header("admin", "test-admin-password"))
+    assert ok.status_code == 200
+    assert "<script>alert('xss')</script>" not in ok.text
+    assert "&lt;script&gt;alert(&#x27;xss&#x27;)&lt;/script&gt;" in ok.text
+
+
+def test_websocket_authentication(client):
+    uid_a, tok_a = _create_guest_player(client, "WSAlice")
+    uid_b, tok_b = _create_guest_player(client, "WSBob")
+
+    # Missing token closes with 1008
+    with pytest.raises(Exception):
+        with client.websocket_connect(f"/ws/{uid_a}") as ws:
+            ws.receive_text()
+
+    # Wrong user's token closes with 1008
+    with pytest.raises(Exception):
+        with client.websocket_connect(f"/ws/{uid_a}?token={tok_b}") as ws:
+            ws.receive_text()
+
+    # Valid token connects and handles GPS_PING
+    with client.websocket_connect(f"/ws/{uid_a}?token={tok_a}") as ws:
+        ws.send_json({"type": "GPS_PING", "coords": {"lat": 43.55, "lng": -80.25}})
+
+    # After disconnect, player is marked offline
+    after = client.get(f"/api/players/{uid_a}").json()
+    assert after["isOnline"] is False
