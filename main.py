@@ -5,6 +5,7 @@
 
 import asyncio
 import html
+import importlib.util
 import json
 import logging
 import os
@@ -79,7 +80,31 @@ def normalize_database_url(url: str) -> str:
     u = (url or "").strip()
     if u.startswith("postgres://"):
         return u.replace("postgres://", "postgresql://", 1)
+    if u.startswith("postgres+"):
+        return "postgresql+" + u[len("postgres+"):]
     return u
+
+
+def _resolve_postgres_driver_url(url: str) -> str:
+    """Select an installed PostgreSQL DBAPI driver (psycopg v3 or psycopg2) cleanly."""
+    normalized = normalize_database_url(url)
+    has_psycopg = importlib.util.find_spec("psycopg") is not None
+    has_psycopg2 = importlib.util.find_spec("psycopg2") is not None
+
+    if normalized.startswith("postgresql+psycopg://"):
+        if not has_psycopg and has_psycopg2:
+            return normalized.replace("postgresql+psycopg://", "postgresql+psycopg2://", 1)
+        return normalized
+    if normalized.startswith("postgresql+psycopg2://"):
+        if not has_psycopg2 and has_psycopg:
+            return normalized.replace("postgresql+psycopg2://", "postgresql+psycopg://", 1)
+        return normalized
+    if normalized.startswith("postgresql://"):
+        if has_psycopg:
+            return normalized.replace("postgresql://", "postgresql+psycopg://", 1)
+        if has_psycopg2:
+            return normalized.replace("postgresql://", "postgresql+psycopg2://", 1)
+    return normalized
 
 
 def validate_production_env(
@@ -162,13 +187,13 @@ app.add_middleware(
 # ==========================================
 def _create_db_engine():
     # Priority 1: Explicit DATABASE_URL (Required in ENV=production; PostgreSQL / MySQL / SQLite)
-    database_url = normalize_database_url(os.getenv("DATABASE_URL", ""))
+    database_url = _resolve_postgres_driver_url(os.getenv("DATABASE_URL", ""))
     if database_url:
         connect_args = {"check_same_thread": False} if database_url.startswith("sqlite") else {}
         eng = create_engine(database_url, pool_pre_ping=True, connect_args=connect_args)
         with eng.connect():
             pass
-        logger.info("Connected to database via DATABASE_URL")
+        logger.info("Connected to database via DATABASE_URL (%s)", eng.dialect.driver)
         return eng
 
     # Priority 2: Explicit MySQL credentials via DB_HOST
@@ -288,6 +313,7 @@ class DBReport(Base):
 Base.metadata.create_all(bind=engine)
 
 _READ_COL_QUOTED = "`read`" if engine.dialect.name == "mysql" else '"read"'
+_BOOL_FALSE = "FALSE" if engine.dialect.name == "postgresql" else "0"
 
 _MIGRATIONS = [
     "ALTER TABLE players ADD COLUMN lat FLOAT",
@@ -298,15 +324,15 @@ _MIGRATIONS = [
     "ALTER TABLE players ADD COLUMN platform VARCHAR(50)",
     "ALTER TABLE players ADD COLUMN linkedUsername VARCHAR(255)",
     "ALTER TABLE players ADD COLUMN updatedAt FLOAT",
-    "ALTER TABLE players ADD COLUMN hasRanked BOOLEAN DEFAULT 0",
-    "ALTER TABLE players ADD COLUMN isPremium BOOLEAN DEFAULT 0",
-    "ALTER TABLE players ADD COLUMN isIncognito BOOLEAN DEFAULT 0",
+    f"ALTER TABLE players ADD COLUMN hasRanked BOOLEAN DEFAULT {_BOOL_FALSE}",
+    f"ALTER TABLE players ADD COLUMN isPremium BOOLEAN DEFAULT {_BOOL_FALSE}",
+    f"ALTER TABLE players ADD COLUMN isIncognito BOOLEAN DEFAULT {_BOOL_FALSE}",
     "ALTER TABLE market_items ADD COLUMN imageUrl TEXT",
     "ALTER TABLE market_items ADD COLUMN views INTEGER DEFAULT 0",
     "ALTER TABLE market_items ADD COLUMN interactions INTEGER DEFAULT 0",
     "ALTER TABLE messages ADD COLUMN timestamp FLOAT",
     "ALTER TABLE messages ADD COLUMN chatLogs JSON",
-    f"ALTER TABLE messages ADD COLUMN {_READ_COL_QUOTED} BOOLEAN DEFAULT 0",
+    f"ALTER TABLE messages ADD COLUMN {_READ_COL_QUOTED} BOOLEAN DEFAULT {_BOOL_FALSE}",
     "ALTER TABLE messages ADD COLUMN format VARCHAR(255)",
     "ALTER TABLE messages ADD COLUMN salt VARCHAR(255)",
 ]
