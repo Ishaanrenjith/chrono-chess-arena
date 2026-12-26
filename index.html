@@ -1527,17 +1527,40 @@
             app.updateConditions(); app.showToast(`Environment changed to ${w} and ${t}.`, false);
         };
 
+        function getTargetDpr() {
+            if (app.ar && app.ar.perfTierLow) return 1.0;
+            const maxDpr = window.innerWidth > 1024 ? 1.5 : 2;
+            return Math.min(window.devicePixelRatio || 1, maxDpr);
+        }
+
+        function applyLowGpuProfileAR() {
+            if (!app.ar || app.ar.perfTierLow) return;
+            app.ar.perfTierLow = true;
+            if (app.ar.lights && app.ar.lights.key && app.ar.lights.key.shadow) {
+                app.ar.lights.key.shadow.mapSize.set(1024, 1024);
+                if (app.ar.lights.key.shadow.map) {
+                    app.ar.lights.key.shadow.map.dispose();
+                    app.ar.lights.key.shadow.map = null;
+                }
+                requestShadowUpdate();
+            }
+            onWindowResizeAR();
+        }
+
         app.init3DScene = () => {
             const container = getEl('ar-canvas-container'); if (!container) return;
             app.ar.hintHidden = false;
             app.ar.envCache = {};
+            app.ar.perfTierLow = false;
+            app.ar.fpsMonitor = { lastTime: 0, warmupFrames: 30, sampleFrames: 0, sampleMs: 0 };
             initSharedARAssets();
             app.ar.game = new window.Chess(); app.ar.pieceMeshes = {}; app.ar.capturedMeshes = []; app.ar.currentLegalMoves = {}; app.ar.highlightedEnemyMeshes = []; app.ar.selectedSquare = null; app.ar.isAnimating = false;
             app.ar.scene = new THREE.Scene(); app.ar.scene.background = new THREE.Color(0x0a0a0a);
             app.ar.camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 100); app.ar.camera.position.set(0, 0.6, 1.2);
             app.ar.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
             app.ar.renderer.setClearColor(0x000000, 0);
-            const dpr = Math.min(window.devicePixelRatio, 2);
+            const isDesktop = window.innerWidth > 1024;
+            const dpr = getTargetDpr();
             app.ar.renderer.setPixelRatio(dpr);
             app.ar.renderer.setSize(window.innerWidth, window.innerHeight);
             app.ar.renderer.shadowMap.enabled = true;
@@ -1546,11 +1569,14 @@
             app.ar.renderer.toneMapping = THREE.ACESFilmicToneMapping; app.ar.renderer.toneMappingExposure = 1.15;
             container.insertBefore(app.ar.renderer.domElement, container.firstChild);
 
-            // Multisampled (4x MSAA) HDR RenderTarget + OutputPass + FXAA for smooth, shimmer-free board edges during orbit
+            // Desktop uses lighter 2x MSAA UnsignedByteType + FXAA (>60% lower GPU bandwidth); mobile keeps 4x MSAA
+            const rtOptions = isDesktop
+                ? { samples: 2, type: THREE.UnsignedByteType }
+                : { samples: 4, type: THREE.HalfFloatType };
             const msaaTarget = new THREE.WebGLRenderTarget(
                 Math.max(1, Math.floor(window.innerWidth * dpr)),
                 Math.max(1, Math.floor(window.innerHeight * dpr)),
-                { samples: 4, type: THREE.HalfFloatType }
+                rtOptions
             );
             app.ar.composer = new EffectComposer(app.ar.renderer, msaaTarget);
             app.ar.composer.setPixelRatio(dpr);
@@ -2555,7 +2581,7 @@
 
         function onWindowResizeAR() {
             if(!app.ar.camera || !app.ar.renderer) return;
-            const dpr = Math.min(window.devicePixelRatio, 2);
+            const dpr = getTargetDpr();
             app.ar.camera.aspect = window.innerWidth / window.innerHeight;
             app.ar.camera.updateProjectionMatrix();
             app.ar.renderer.setPixelRatio(dpr);
@@ -2570,6 +2596,33 @@
         }
 
         function animateAR() {
+            // Lightweight adaptive FPS monitor: if average FPS drops below 45fps over 60 active frames, step down shadow & DPR
+            const fpsMon = app.ar.fpsMonitor;
+            if (fpsMon && !app.ar.perfTierLow) {
+                const now = performance.now();
+                if (fpsMon.lastTime > 0) {
+                    const dt = now - fpsMon.lastTime;
+                    // Ignore background-tab stalls (>250ms) and initial scene warmup frames
+                    if (dt > 0 && dt < 250) {
+                        if (fpsMon.warmupFrames > 0) {
+                            fpsMon.warmupFrames--;
+                        } else {
+                            fpsMon.sampleMs += dt;
+                            fpsMon.sampleFrames++;
+                            if (fpsMon.sampleFrames >= 60) {
+                                const avgFps = (fpsMon.sampleFrames * 1000) / fpsMon.sampleMs;
+                                if (avgFps < 45) {
+                                    applyLowGpuProfileAR();
+                                }
+                                fpsMon.sampleFrames = 0;
+                                fpsMon.sampleMs = 0;
+                            }
+                        }
+                    }
+                }
+                fpsMon.lastTime = now;
+            }
+
             if(app.ar.controls) app.ar.controls.update();
 
             app.tickClock(); // Decrement active timer dynamically
