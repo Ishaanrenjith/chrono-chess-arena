@@ -2,7 +2,7 @@ services:
   - type: web
     name: chrono-chess-arena
     runtime: python
-    region: ohio
+    region: virginia
     plan: free
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT --ws websockets --proxy-headers
