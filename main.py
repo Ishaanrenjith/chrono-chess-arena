@@ -8,6 +8,7 @@ import html
 import importlib.util
 import json
 import logging
+import math
 import os
 import random
 import re
@@ -787,6 +788,22 @@ class ConnectionManager:
 
 manager = ConnectionManager()
 
+# Atomic simultaneous matchmaking queue (prevents self-matching & duplicate pending races)
+matchmaking_queue: Dict[str, Dict[str, Any]] = {}
+matchmaking_lock = asyncio.Lock()
+MATCHMAKING_TTL_SECONDS = 60.0
+
+
+def _haversine_miles(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+    r_miles = 3958.8
+    d_lat = math.radians(lat2 - lat1)
+    d_lng = math.radians(lng2 - lng1)
+    a = (
+        math.sin(d_lat / 2) ** 2
+        + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(d_lng / 2) ** 2
+    )
+    return r_miles * 2 * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
+
 
 def format_player(p: DBPlayer) -> dict:
     return {
@@ -1142,6 +1159,156 @@ async def delete_market_item(
     db.delete(item)
     db.commit()
     return {"status": "success"}
+
+
+# --- MATCHMAKING QUEUE ENDPOINTS ---
+@app.post("/api/matchmaking/join")
+async def join_matchmaking(
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    uid = current_user["uid"]
+    db_player = db.query(DBPlayer).filter(DBPlayer.id == uid).first()
+    if not db_player:
+        raise HTTPException(status_code=404, detail="Player profile not found")
+
+    # Auto-mark searching player online regardless of Radar GO button or GPS permissions
+    now = time.time()
+    was_online = bool(db_player.isOnline)
+    db_player.isOnline = True
+    db_player.updatedAt = now
+    db.commit()
+    db.refresh(db_player)
+    if not was_online:
+        await manager.broadcast_radar_update(format_player(db_player))
+
+    if getattr(db_player, "isIncognito", False):
+        raise HTTPException(status_code=400, detail="Disable Incognito Mode to join Quick Match")
+
+    matched_msg = None
+    matched_opp_id = None
+
+    async with matchmaking_lock:
+        # Prune stale queue entries
+        stale_uids = [
+            q_uid
+            for q_uid, entry in matchmaking_queue.items()
+            if (now - float(entry.get("joinedAt", 0))) > MATCHMAKING_TTL_SECONDS
+        ]
+        for q_uid in stale_uids:
+            matchmaking_queue.pop(q_uid, None)
+
+        # Find best waiting opponent (strictly excluding same uid and incognito players)
+        # Prefers local GPS proximity when available, and automatically expands globally to any waiting player
+        candidates: List[Tuple[float, float, DBPlayer]] = []
+        for cand_uid, entry in list(matchmaking_queue.items()):
+            if cand_uid == uid:
+                continue
+            cand_player = db.query(DBPlayer).filter(DBPlayer.id == cand_uid).first()
+            if not cand_player or getattr(cand_player, "isIncognito", False):
+                matchmaking_queue.pop(cand_uid, None)
+                continue
+            if (
+                db_player.lat is not None
+                and db_player.lng is not None
+                and cand_player.lat is not None
+                and cand_player.lng is not None
+            ):
+                dist = _haversine_miles(db_player.lat, db_player.lng, cand_player.lat, cand_player.lng)
+            else:
+                dist = 999999.0
+            candidates.append((dist, float(entry.get("joinedAt", now)), cand_player))
+
+        if candidates:
+            candidates.sort(key=lambda item: (item[0], item[1]))
+            opp_player = candidates[0][2]
+            matched_opp_id = opp_player.id
+            matchmaking_queue.pop(opp_player.id, None)
+            matchmaking_queue.pop(uid, None)
+
+            # Reuse/promote an existing active challenge between them or create a fresh accepted match
+            existing_active = (
+                db.query(DBMessage)
+                .filter(
+                    DBMessage.status.in_(["pending", "accepted"]),
+                    or_(
+                        and_(DBMessage.senderId == opp_player.id, DBMessage.recipientId == uid),
+                        and_(DBMessage.senderId == uid, DBMessage.recipientId == opp_player.id),
+                    ),
+                )
+                .order_by(DBMessage.timestamp.desc())
+                .first()
+            )
+            if existing_active and existing_active.status == "accepted":
+                matched_msg = existing_active
+            elif existing_active and existing_active.status == "pending":
+                existing_active.status = "accepted"
+                existing_active.read = True
+                existing_active.chatLogs = []
+                existing_active.timestamp = now
+                flag_modified(existing_active, "chatLogs")
+                db.commit()
+                db.refresh(existing_active)
+                matched_msg = existing_active
+            else:
+                new_match = DBMessage(
+                    id=str(uuid.uuid4()),
+                    senderId=opp_player.id,
+                    recipientId=uid,
+                    senderName=opp_player.name or "Player",
+                    recipientName=db_player.name or "Player",
+                    senderAvatar=_sanitize_url(opp_player.avatar),
+                    recipientAvatar=_sanitize_url(db_player.avatar),
+                    text="Quick Match paired!",
+                    location="Global Quick Match",
+                    time="Now",
+                    format="10+0 Rapid",
+                    status="accepted",
+                    read=True,
+                    chatLogs=[],
+                    timestamp=now,
+                    salt=secrets.token_hex(16),
+                )
+                db.add(new_match)
+                db.commit()
+                db.refresh(new_match)
+                matched_msg = new_match
+        else:
+            matchmaking_queue[uid] = {
+                "uid": uid,
+                "joinedAt": now,
+                "lat": db_player.lat,
+                "lng": db_player.lng,
+            }
+
+    if matched_msg and matched_opp_id:
+        formatted = format_message(matched_msg)
+        white_uid = matched_msg.senderId
+        black_uid = matched_msg.recipientId
+        await manager.send_personal_message(
+            {"type": "MATCH_FOUND", "messageId": matched_msg.id, "color": "w", "message": formatted},
+            white_uid,
+        )
+        await manager.send_personal_message(
+            {"type": "MATCH_FOUND", "messageId": matched_msg.id, "color": "b", "message": formatted},
+            black_uid,
+        )
+        my_color = "w" if uid == white_uid else "b"
+        return {
+            "status": "matched",
+            "messageId": matched_msg.id,
+            "color": my_color,
+            "message": formatted,
+        }
+
+    return {"status": "searching", "queueSize": len(matchmaking_queue)}
+
+
+@app.post("/api/matchmaking/leave")
+async def leave_matchmaking(current_user: dict = Depends(get_current_user)):
+    async with matchmaking_lock:
+        matchmaking_queue.pop(current_user["uid"], None)
+    return {"status": "left"}
 
 
 # --- CHAT / MATCH ENDPOINTS ---
@@ -1896,6 +2063,7 @@ async def websocket_endpoint(
     except WebSocketDisconnect:
         removed_active = manager.disconnect(user_id, websocket)
         if removed_active:
+            matchmaking_queue.pop(user_id, None)
             db = SessionLocal()
             formatted_player = None
             try:

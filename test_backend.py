@@ -548,6 +548,64 @@ def test_rematch_after_completed_or_declined_and_active_guard(client):
     assert create_4.json()["messageId"] not in (m1_id, m2_id, m3_id)
 
 
+def test_simultaneous_matchmaking_auto_pair_global_and_no_self_match(client):
+    # Ensure queue starts empty
+    main.matchmaking_queue.clear()
+
+    # Create two offline desktop players with NO GPS coordinates (coords=None, isOnline=False)
+    uid_a, tok_a = _create_guest_player(client, "QueueAlice")
+    uid_b, tok_b = _create_guest_player(client, "QueueBob")
+    assert client.patch(f"/api/players/{uid_a}", headers=_auth_header(tok_a), json={"isOnline": False}).status_code == 200
+    assert client.patch(f"/api/players/{uid_b}", headers=_auth_header(tok_b), json={"isOnline": False}).status_code == 200
+
+    # Alice joins matchmaking -> auto-marked online and placed in queue
+    j1 = client.post("/api/matchmaking/join", headers=_auth_header(tok_a))
+    assert j1.status_code == 200
+    assert j1.json()["status"] == "searching"
+    assert client.get(f"/api/players/{uid_a}", headers=_auth_header(tok_a)).json()["isOnline"] is True
+
+    # Same UID joining again from a second tab NEVER self-matches
+    j1_dup = client.post("/api/matchmaking/join", headers=_auth_header(tok_a))
+    assert j1_dup.status_code == 200
+    assert j1_dup.json()["status"] == "searching"
+
+    # Bob joins matchmaking at the same time (no GPS coords) -> auto-marked online and immediately paired globally with Alice!
+    j2 = client.post("/api/matchmaking/join", headers=_auth_header(tok_b))
+    assert j2.status_code == 200
+    body2 = j2.json()
+    assert body2["status"] == "matched"
+    assert body2["color"] == "b"
+    m1_id = body2["messageId"]
+    assert body2["message"]["status"] == "accepted"
+    assert body2["message"]["senderId"] == uid_a
+    assert body2["message"]["recipientId"] == uid_b
+    assert body2["message"]["chatLogs"] == []
+    assert client.get(f"/api/players/{uid_b}", headers=_auth_header(tok_b)).json()["isOnline"] is True
+
+    # Complete Match 1, then verify both can immediately queue and auto-pair again for a fresh rematch!
+    assert (
+        client.patch(
+            f"/api/messages/{m1_id}",
+            headers=_auth_header(tok_a),
+            json={"status": "completed", "winnerId": uid_a, "reason": "Checkmate"},
+        ).status_code
+        == 200
+    )
+
+    r1 = client.post("/api/matchmaking/join", headers=_auth_header(tok_b))
+    assert r1.status_code == 200 and r1.json()["status"] == "searching"
+    r2 = client.post("/api/matchmaking/join", headers=_auth_header(tok_a))
+    assert r2.status_code == 200 and r2.json()["status"] == "matched"
+    assert r2.json()["messageId"] != m1_id
+    assert r2.json()["message"]["chatLogs"] == []
+
+    # Verify /leave cleanly removes a queued player
+    uid_c, tok_c = _create_guest_player(client, "QueueCharlie")
+    assert client.post("/api/matchmaking/join", headers=_auth_header(tok_c)).json()["status"] == "searching"
+    assert client.post("/api/matchmaking/leave", headers=_auth_header(tok_c)).json()["status"] == "left"
+    assert uid_c not in main.matchmaking_queue
+
+
 # ==========================================
 # 4. MARKET IMAGE URL & INPUT VALIDATION
 # ==========================================

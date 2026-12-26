@@ -388,6 +388,18 @@
                         app.fetchPlayers();
                     } else if (msg.type === 'SERVER_ANNOUNCEMENT') {
                         app.showToast("SERVER: " + msg.data, false);
+                    } else if (msg.type === 'MATCH_FOUND' && msg.messageId) {
+                        if (state.searchInterval) { clearInterval(state.searchInterval); state.searchInterval = null; }
+                        state.pendingGameId = null;
+                        if (msg.message) {
+                            const idx = state.messages.findIndex(m => m.id === msg.message.id);
+                            if (idx >= 0) state.messages[idx] = msg.message;
+                            else state.messages.unshift(msg.message);
+                        }
+                        app.enterArena(msg.messageId, msg.color || 'w');
+                        app.fetchMessages();
+                        const colorLabel = (msg.color || 'w') === 'w' ? 'White' : 'Black';
+                        app.showToast(`Match found! You play as ${colorLabel}.`, false);
                     } else if (msg.type === 'NEW_MATCH_REQUEST' || msg.type === 'CHAT_UPDATE' || msg.type === 'MESSAGE_UPDATED') {
                         app.fetchMessages();
 
@@ -1215,7 +1227,11 @@
             app.hideGameOverBanner();
             clearHighlightsAR();
             window.removeEventListener('resize', onWindowResizeAR);
-            if (state.searchInterval) { clearInterval(state.searchInterval); state.searchInterval = null; }
+            if (state.searchInterval) {
+                clearInterval(state.searchInterval);
+                state.searchInterval = null;
+                if (state.user) apiFetch('/matchmaking/leave', { method: 'POST' }).catch(() => {});
+            }
             if (app.bot.worker) { app.bot.worker.terminate(); app.bot.worker = null; app.bot.isThinking = false; }
 
             if (app.ar.scene) {
@@ -2275,61 +2291,151 @@
             app.resetGameAR(true); state.activeGame = { id: 'bot_match', myColor: 'w', isBot: true }; app.setupBoardForColor('w'); app.syncArenaControls(); app.showToast("Playing against AI (Level: Medium)", false);
         };
 
-        app.cancelMatchmaking = () => {
+        app.cancelMatchmaking = (silent = false) => {
             if (state.searchInterval) { clearInterval(state.searchInterval); state.searchInterval = null; }
+            if (state.user) {
+                apiFetch('/matchmaking/leave', { method: 'POST' }).catch(() => {});
+            }
             app.syncArenaControls();
-            app.showToast("Matchmaking cancelled.", false);
+            if (!silent) app.showToast("Matchmaking cancelled.", false);
         };
 
         app.findMatch = async () => {
-            if (!state.user) return app.showToast("Authenticating... please wait.");
+            if (!state.user || !state.myProfile) return app.showToast("Authenticating... please wait.");
             if (state.searchInterval) { app.cancelMatchmaking(); return; }
-            const btn = getEl('btn-find-match'); const btnBot = getEl('btn-play-bot');
-            if(btn) { btn.innerHTML = '<i data-lucide="loader-2" class="w-4 h-4 animate-spin inline mr-2"></i> Cancel Search'; btn.disabled = false; renderIcons(); }
-            if(btnBot) btnBot.classList.add('hidden');
+            if (state.myProfile.isIncognito) {
+                return app.showToast("Disable Incognito Mode in your profile to use Find Match.", true);
+            }
 
-            const searchDuration = 3000 + (Math.random() * 2000); // 3 to 5 seconds
+            const btn = getEl('btn-find-match'); const btnBot = getEl('btn-play-bot');
+            if (btn) { btn.innerHTML = '<i data-lucide="loader-2" class="w-4 h-4 animate-spin inline mr-2"></i> Cancel Search'; btn.disabled = false; renderIcons(); }
+            if (btnBot) btnBot.classList.add('hidden');
+
+            const handleMatchedResponse = (data) => {
+                if (state.searchInterval) { clearInterval(state.searchInterval); state.searchInterval = null; }
+                state.pendingGameId = null;
+                if (data.message) {
+                    const idx = state.messages.findIndex(m => m.id === data.message.id);
+                    if (idx >= 0) state.messages[idx] = data.message;
+                    else state.messages.unshift(data.message);
+                }
+                const assignedColor = data.color || 'w';
+                app.enterArena(data.messageId, assignedColor);
+                app.fetchMessages();
+                app.showToast(`Match found! You play as ${assignedColor === 'w' ? 'White' : 'Black'}.`, false);
+            };
+
+            // 1. Auto-mark player online (works on desktop even without Radar GO or GPS permission)
+            try {
+                if (!state.myProfile.isOnline) {
+                    await app.patchProfile({ isOnline: true });
+                }
+            } catch (e) {
+                console.warn("Auto-online update skipped:", e);
+            }
+
+            // 2. Join the server matchmaking queue immediately for instant simultaneous auto-pairing
+            try {
+                const joinRes = await apiFetch('/matchmaking/join', { method: 'POST' });
+                if (joinRes.ok) {
+                    const joinData = await joinRes.json();
+                    if (joinData.status === 'matched' && joinData.messageId) {
+                        handleMatchedResponse(joinData);
+                        return;
+                    }
+                }
+            } catch (e) {
+                console.warn("Initial matchmaking queue join error:", e);
+            }
+
+            const queueWaitBeforeGlobalFallbackMs = 3500;
+            const maxSearchDurationMs = 8000;
             const startTime = Date.now();
+            let pollBusy = false;
 
             state.searchInterval = setInterval(async () => {
+                if (pollBusy) return;
+                pollBusy = true;
                 try {
+                    // Re-check queue pairing (handles simultaneous searchers even if WS reconnects)
+                    const pollRes = await apiFetch('/matchmaking/join', { method: 'POST' });
+                    if (pollRes.ok) {
+                        const pollData = await pollRes.json();
+                        if (pollData.status === 'matched' && pollData.messageId) {
+                            handleMatchedResponse(pollData);
+                            return;
+                        }
+                    }
+
+                    const elapsedTime = Date.now() - startTime;
+                    if (elapsedTime < queueWaitBeforeGlobalFallbackMs) {
+                        return;
+                    }
+
                     await app.fetchPlayers();
                     await app.fetchMessages();
 
-                    // Only exclude opponents with an ACTIVE (pending or accepted) match; old completed/declined/cancelled matches never block rematching
+                    // Only exclude opponents with an ACTIVE (pending or accepted) match; old completed/declined/cancelled matches never block
                     const activeOpponentIds = new Set(
                         (state.messages || [])
                             .filter(m => m.status === 'pending' || m.status === 'accepted')
                             .map(m => (m.senderId === state.user.uid ? m.recipientId : m.senderId))
                     );
-                    const available = state.players.filter(p => p.isOnline && p.id !== state.user.uid && !p.isIncognito && !activeOpponentIds.has(p.id));
-                    const elapsedTime = Date.now() - startTime;
+                    const allOnline = state.players.filter(
+                        p => p.isOnline && p.id !== state.user.uid && !p.isIncognito && !activeOpponentIds.has(p.id)
+                    );
 
-                    if (available.length > 0 || elapsedTime >= searchDuration) {
+                    // Prefer local GPS radius when both players have coords, then automatically expand globally
+                    const myCoords = state.myProfile?.coords;
+                    const localRadius = parseFloat(state.radarFilters?.radius || '0.5') || 0.5;
+                    const localPlayers = (myCoords && myCoords.lat != null && myCoords.lng != null)
+                        ? allOnline.filter(p => p.coords && p.coords.lat != null && p.coords.lng != null && app.getDistance(myCoords.lat, myCoords.lng, p.coords.lat, p.coords.lng) <= localRadius)
+                        : [];
+
+                    const candidates = localPlayers.length > 0 ? localPlayers : allOnline;
+                    const expandedGlobally = localPlayers.length === 0 && allOnline.length > 0;
+
+                    if (candidates.length > 0) {
                         clearInterval(state.searchInterval); state.searchInterval = null;
+                        apiFetch('/matchmaking/leave', { method: 'POST' }).catch(() => {});
 
-                        if (available.length > 0) {
-                            const target = available[Math.floor(Math.random() * available.length)];
-                            state.matchFormData = { targetId: target.id, targetName: target.name, targetAvatar: target.avatar, location: 'Auto-Match', time: 'Now', format: 'Standard', text: "Let's play!" };
-                            const sent = await app.sendMatchRequest(true); // true = silent send
-                            if (sent) {
-                                app.showToast(`Challenge sent to ${target.name}! Waiting for them to accept...`, false);
-                                if(btn) { btn.innerHTML = 'Waiting...'; btn.disabled = true; }
-                            } else {
-                                app.syncArenaControls();
-                            }
+                        const target = candidates[Math.floor(Math.random() * candidates.length)];
+                        state.matchFormData = {
+                            targetId: target.id,
+                            targetName: target.name,
+                            targetAvatar: target.avatar,
+                            location: expandedGlobally ? 'Global Auto-Match' : 'Local Auto-Match',
+                            time: 'Now',
+                            format: 'Standard',
+                            text: "Let's play!"
+                        };
+                        const sent = await app.sendMatchRequest(true);
+                        if (sent) {
+                            app.showToast(
+                                expandedGlobally
+                                    ? `Expanded globally — challenge sent to ${target.name}! Waiting for them to accept...`
+                                    : `Challenge sent to ${target.name}! Waiting for them to accept...`,
+                                false
+                            );
+                            if (btn) { btn.innerHTML = 'Waiting...'; btn.disabled = true; }
                         } else {
-                            app.showToast("No available players found on radar. Try playing the AI!", true);
                             app.syncArenaControls();
                         }
+                    } else if (elapsedTime >= maxSearchDurationMs) {
+                        clearInterval(state.searchInterval); state.searchInterval = null;
+                        apiFetch('/matchmaking/leave', { method: 'POST' }).catch(() => {});
+                        app.showToast("No online players found right now. Try playing the AI!", true);
+                        app.syncArenaControls();
                     }
                 } catch (e) {
                     if (state.searchInterval) { clearInterval(state.searchInterval); state.searchInterval = null; }
-                    app.showToast("Error connecting to matchmaking.");
-                    if(btn) { btn.innerHTML = 'Find Match'; btn.disabled = false; }
-                    if(btnBot) btnBot.classList.remove('hidden');
+                    apiFetch('/matchmaking/leave', { method: 'POST' }).catch(() => {});
+                    app.showToast("Error connecting to matchmaking.", true);
+                    app.syncArenaControls();
+                } finally {
+                    pollBusy = false;
                 }
-            }, 1000);
+            }, 1500);
         };
 
         app.setupBoardForColor = (color) => {
@@ -3050,6 +3156,7 @@
                 updateMainView();
             } catch(e) {
                 if (errEl) { errEl.textContent = e.message || "Connection to server failed."; errEl.classList.remove('hidden'); }
+            } finally {
                 if (btn) { btn.disabled = false; btn.innerHTML = 'Enter Arena'; }
             }
         };
