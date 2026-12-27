@@ -3689,26 +3689,26 @@
                     color: 0xebe2ce, roughness: 0.28, metalness: 0.18, clearcoat: 0.50, clearcoatRoughness: 0.18, envMapIntensity: 0.84
                 }),
                 blackPiece: new THREE.MeshPhysicalMaterial({
-                    color: 0x16181d, roughness: 0.30, metalness: 0.64, clearcoat: 0.48, clearcoatRoughness: 0.18, envMapIntensity: 1.22
+                    color: 0x14171f, roughness: 0.28, metalness: 0.62, clearcoat: 0.52, clearcoatRoughness: 0.16, envMapIntensity: 1.25
                 }),
-                // Sleek Matte Dark Charcoal Slate/Concrete Table (zero mirror glare)
+                // Textured Architectural Slate Mid-Tone Table (crisp silhouette separation for dark pieces on LCD panels)
                 tableTop: new THREE.MeshPhysicalMaterial({
-                    color: 0x181b22,
+                    color: 0x2b303a,
                     bumpMap: textures.darkSquareBump,
-                    bumpScale: 0.0009,
-                    roughness: 0.85,
-                    metalness: 0.05,
+                    bumpScale: 0.0012,
+                    roughness: 0.72,
+                    metalness: 0.08,
                     clearcoat: 0,
                     clearcoatRoughness: 1.0,
-                    envMapIntensity: 0.15
+                    envMapIntensity: 0.24
                 }),
                 tableBorder: new THREE.MeshPhysicalMaterial({
-                    color: 0x161920,
-                    roughness: 0.85,
-                    metalness: 0.05,
+                    color: 0x222731,
+                    roughness: 0.76,
+                    metalness: 0.08,
                     clearcoat: 0,
                     clearcoatRoughness: 1.0,
-                    envMapIntensity: 0.15
+                    envMapIntensity: 0.22
                 }),
                 contactShadow: new THREE.MeshBasicMaterial({ map: textures.contactShadowTex, transparent: true, depthWrite: false, opacity: 0.58 })
             };
@@ -3750,20 +3750,23 @@
             const lights = app.ar.lights; const drops = getEl('rain-overlay');
             if (lights) {
                 if (time === 'day') {
-                    lights.key.color.setHex(0xfff0d8); lights.key.intensity = 3.15; lights.key.position.set(3.2, 6.2, 3.0);
+                    lights.key.color.setHex(0xfff0d8); lights.key.intensity = 2.85; lights.key.position.set(3.2, 6.2, 3.0);
                     lights.fill.color.setHex(0x9ec5ff); lights.fill.intensity = 1.05;
-                    lights.rim.color.setHex(0x4cc9f0); lights.rim.intensity = 2.35;
-                    lights.ambient.intensity = 0.26; if(app.ar.renderer) app.ar.renderer.toneMappingExposure = 1.18;
+                    lights.rim.color.setHex(0x60a5fa); lights.rim.intensity = 1.6;
+                    if (lights.spot) lights.spot.intensity = 2.2;
+                    lights.ambient.intensity = 0.28; if(app.ar.renderer) app.ar.renderer.toneMappingExposure = 1.15;
                 } else if (time === 'sunset') {
-                    lights.key.color.setHex(0xffa652); lights.key.intensity = 2.65; lights.key.position.set(5.5, 2.4, -3.5);
+                    lights.key.color.setHex(0xffa652); lights.key.intensity = 2.55; lights.key.position.set(5.5, 2.4, -3.5);
                     lights.fill.color.setHex(0x6b4c7a); lights.fill.intensity = 0.9;
-                    lights.rim.color.setHex(0x52b6f5); lights.rim.intensity = 1.95;
-                    lights.ambient.intensity = 0.16; if(app.ar.renderer) app.ar.renderer.toneMappingExposure = 0.88;
+                    lights.rim.color.setHex(0x60a5fa); lights.rim.intensity = 1.6;
+                    if (lights.spot) lights.spot.intensity = 1.75;
+                    lights.ambient.intensity = 0.18; if(app.ar.renderer) app.ar.renderer.toneMappingExposure = 0.96;
                 } else if (time === 'night') {
-                    lights.key.color.setHex(0x5a82b8); lights.key.intensity = 0.85; lights.key.position.set(2.4, 5.2, 2.2);
-                    lights.fill.color.setHex(0x162238); lights.fill.intensity = 0.28;
-                    lights.rim.color.setHex(0x38bdf8); lights.rim.intensity = 2.1;
-                    lights.ambient.intensity = 0.08; if(app.ar.renderer) app.ar.renderer.toneMappingExposure = 0.55;
+                    lights.key.color.setHex(0x5a82b8); lights.key.intensity = 1.15; lights.key.position.set(2.4, 5.2, 2.2);
+                    lights.fill.color.setHex(0x1f304d); lights.fill.intensity = 0.42;
+                    lights.rim.color.setHex(0x60a5fa); lights.rim.intensity = 1.8;
+                    if (lights.spot) lights.spot.intensity = 1.45;
+                    lights.ambient.intensity = 0.14; if(app.ar.renderer) app.ar.renderer.toneMappingExposure = 0.78;
                 }
                 const isWet = (weather === 'rain'); const isOvercast = (weather === 'overcast' || weather === 'rain');
                 lights.key.castShadow = !isOvercast;
@@ -3825,12 +3828,12 @@
 
         function setupStudioLightingAR(scene) {
             const lights = {};
-            // 1. Subtle warm-neutral ambient fill so shadows keep rich depth without crushing blacks
-            lights.ambient = new THREE.AmbientLight(0xeae6df, 0.26);
+            // 1. Balanced warm-neutral ambient fill so dark tones stay rich on standard LCD panels
+            lights.ambient = new THREE.AmbientLight(0xeae6df, 0.28);
             scene.add(lights.ambient);
 
             // 2. Warm studio key DirectionalLight with crisp PCFSoftShadowMap
-            lights.key = new THREE.DirectionalLight(0xfff0d8, 3.15);
+            lights.key = new THREE.DirectionalLight(0xfff0d8, 2.85);
             lights.key.position.set(3.2, 6.2, 3.0);
             lights.key.castShadow = true;
             lights.key.shadow.mapSize.width = 2048;
@@ -3845,14 +3848,22 @@
             lights.key.shadow.camera.bottom = -1.4;
             scene.add(lights.key);
 
-            // 3. Soft cool fill light from the opposite front quadrant
+            // 3. Overhead radial studio SpotLight carving a bright, clear pool of light directly over the board
+            lights.spot = new THREE.SpotLight(0xfff6e8, 2.2, 10, Math.PI / 4.2, 0.8, 1.0);
+            lights.spot.position.set(0, 3.4, 0.25);
+            lights.spot.target.position.set(0, 0, 0);
+            lights.spot.castShadow = false;
+            scene.add(lights.spot);
+            scene.add(lights.spot.target);
+
+            // 4. Soft cool fill light from the opposite front quadrant
             lights.fill = new THREE.DirectionalLight(0x9ec5ff, 1.05);
             lights.fill.position.set(-4.0, 3.2, 2.4);
             scene.add(lights.fill);
 
-            // 4. Dramatic cool cyan/blue rim backlight to carve obsidian piece silhouettes out of dark backgrounds
-            lights.rim = new THREE.DirectionalLight(0x4cc9f0, 2.35);
-            lights.rim.position.set(-2.8, 3.0, -4.4);
+            // 5. Crisp cool cyan-blue rim backlight behind the dark pieces for sharp edge separation on any monitor
+            lights.rim = new THREE.DirectionalLight(0x60a5fa, 1.6);
+            lights.rim.position.set(-1.6, 2.4, -4.0);
             scene.add(lights.rim);
 
             return lights;
@@ -3867,9 +3878,9 @@
             initSharedARAssets();
             app.ar.game = new window.Chess(); app.ar.pieceMeshes = {}; app.ar.capturedMeshes = []; app.ar.currentLegalMoves = {}; app.ar.highlightedEnemyMeshes = []; app.ar.selectedSquare = null; app.ar.isAnimating = false;
             app.ar.scene = new THREE.Scene();
-            // Solid dark studio backdrop + subtle exponential vignette fog (never render blurry HDRI as background)
-            app.ar.scene.background = new THREE.Color(0x111318);
-            app.ar.scene.fog = new THREE.FogExp2(0x111318, 0.032);
+            // Deep navy-charcoal slate backdrop + vignette fog calibrated for standard LCD & OLED contrast
+            app.ar.scene.background = new THREE.Color(0x1b202b);
+            app.ar.scene.fog = new THREE.FogExp2(0x1b202b, 0.032);
             app.ar.scene.environmentIntensity = 0.45;
             app.ar.camera = new THREE.PerspectiveCamera(48, window.innerWidth / window.innerHeight, 0.1, 100);
             const _initScale = (window.innerWidth / window.innerHeight) < 0.85 ? Math.min(1.65, 0.88 / Math.max(0.45, window.innerWidth / window.innerHeight)) : 1;
@@ -3883,7 +3894,9 @@
             app.ar.renderer.shadowMap.enabled = true;
             app.ar.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
             app.ar.renderer.shadowMap.autoUpdate = false;
-            app.ar.renderer.toneMapping = THREE.ACESFilmicToneMapping; app.ar.renderer.toneMappingExposure = 1.15;
+            app.ar.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+            app.ar.renderer.toneMappingExposure = 1.15;
+            app.ar.renderer.outputColorSpace = THREE.SRGBColorSpace;
             container.insertBefore(app.ar.renderer.domElement, container.firstChild);
 
             // Desktop uses lighter 2x MSAA UnsignedByteType + FXAA (>60% lower GPU bandwidth); mobile keeps 4x MSAA
@@ -3905,7 +3918,7 @@
             app.ar.composer.addPass(app.ar.fxaaPass);
             app.ar.pmremGenerator = new THREE.PMREMGenerator(app.ar.renderer); app.ar.pmremGenerator.compileEquirectangularShader();
             app.ar.studioEnvironment = app.ar.pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
-            const studioBgColor = new THREE.Color(0x111318);
+            const studioBgColor = new THREE.Color(0x1b202b);
             app.ar.envCache['studio'] = { envMap: app.ar.studioEnvironment, background: studioBgColor };
             app.ar.scene.environment = app.ar.studioEnvironment;
             app.ar.scene.environmentIntensity = 0.45;
@@ -3992,8 +4005,8 @@
             if (app.ar.shadowPlane) app.ar.shadowPlane.visible = false;
 
             const cacheKey = (!url || url === 'studio') ? 'studio' : url;
-            app.ar.scene.background = new THREE.Color(0x111318);
-            app.ar.scene.fog = new THREE.FogExp2(0x111318, 0.032);
+            app.ar.scene.background = new THREE.Color(0x1b202b);
+            app.ar.scene.fog = new THREE.FogExp2(0x1b202b, 0.032);
             app.ar.scene.environmentIntensity = 0.45;
             if (app.ar.envCache && app.ar.envCache[cacheKey]) {
                 const cached = app.ar.envCache[cacheKey];
@@ -4011,9 +4024,9 @@
                 const pmremTarget = app.ar.pmremGenerator.fromEquirectangular(texture);
                 const envMap = pmremTarget.texture;
                 texture.dispose(); // Use HDRI solely for subtle piece reflections, never as blurry scene.background
-                app.ar.envCache[cacheKey] = { envMap, background: new THREE.Color(0x111318), renderTarget: pmremTarget };
+                app.ar.envCache[cacheKey] = { envMap, background: new THREE.Color(0x1b202b), renderTarget: pmremTarget };
                 if (app.ar.currentSceneUrl === url) {
-                    app.ar.scene.background = new THREE.Color(0x111318);
+                    app.ar.scene.background = new THREE.Color(0x1b202b);
                     app.ar.scene.environment = envMap;
                     app.ar.scene.environmentIntensity = 0.45;
                     requestShadowUpdate();
