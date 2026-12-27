@@ -371,7 +371,18 @@
             lastRankRevealGameId: null,
             rankReveal: { active: false, rafId: null, finalizer: null, scheduledOscs: [] },
             rematch: { gameId: null, direction: null, fromName: '', expiresAt: 0, timeoutId: null },
-            requeue: { active: false, startedAt: 0, timerId: null, pollTimerId: null, pollBusy: false }
+            requeue: { active: false, startedAt: 0, timerId: null, pollTimerId: null, pollBusy: false },
+            botModalOpen: false,
+            botModalTab: 'ladder', // 'ladder' | 'custom'
+            botFilters: { tier: 'all', archetype: 'all', search: '', undefeatedOnly: false },
+            customBotDraft: {
+                name: 'My Nemesis',
+                icon: 'flame',
+                elo: 1400,
+                aggression: 65,
+                chaosRate: 10,
+                speed: 'blitz'
+            }
         };
 
         window.app = {};
@@ -869,30 +880,796 @@
             };
         `;
 
-        app.bot = {
-            isThinking: false, depth: 3, worker: null,
-            init: function() {
+        const STOCKFISH_WORKER_URL = isLocalDevFrontend
+            ? 'http://127.0.0.1:8000/static/stockfish/stockfish-19-lite-single.js'
+            : '/static/stockfish/stockfish-19-lite-single.js';
+
+        const DEFEATED_BOTS_KEY = 'chronochess_defeated_bots';
+        const CUSTOM_BOTS_KEY = 'chronochess_custom_bots';
+        const SELECTED_BOT_KEY = 'chronochess_selected_bot_id';
+
+        const BOT_TIERS = [
+            { id: 'beginner', label: 'Beginner', range: '200–600', minElo: 200, maxElo: 600, color: 'text-emerald-400', bg: 'bg-emerald-500/15', border: 'border-emerald-500/40' },
+            { id: 'casual', label: 'Casual', range: '650–1000', minElo: 650, maxElo: 1000, color: 'text-sky-400', bg: 'bg-sky-500/15', border: 'border-sky-500/40' },
+            { id: 'club', label: 'Club', range: '1050–1500', minElo: 1050, maxElo: 1500, color: 'text-yellow-400', bg: 'bg-yellow-500/15', border: 'border-yellow-500/40' },
+            { id: 'tournament', label: 'Tournament', range: '1550–2000', minElo: 1550, maxElo: 2000, color: 'text-orange-400', bg: 'bg-orange-500/15', border: 'border-orange-500/40' },
+            { id: 'master', label: 'Master', range: '2050–2450', minElo: 2050, maxElo: 2450, color: 'text-purple-400', bg: 'bg-purple-500/15', border: 'border-purple-500/40' },
+            { id: 'grandmaster', label: 'Grandmaster', range: '2500–2800', minElo: 2500, maxElo: 2800, color: 'text-rose-400', bg: 'bg-rose-500/15', border: 'border-rose-500/40' }
+        ];
+
+        const BOT_ARCHETYPES = {
+            'Aggressor': {
+                icon: 'flame', color: 'text-red-400', pill: 'bg-red-500/15 border-red-500/40 text-red-300',
+                baseAggression: 88, chaosBonus: 2, defaultSpeed: 'blitz',
+                banter: {
+                    opening: ["No mercy. I'm coming straight for your king.", "Hope you packed a shield—full attack starts now!", "Let's burn the board down."],
+                    bot_capture: ["I'll take that! Who's next?", "Crunch. Your defenses are crumbling.", "One piece down, your king is next."],
+                    check: ["CHECK! Nowhere to hide!", "Feel the heat—Check!", "Run, little king!"],
+                    player_blunder: ["Oof! You just handed me the attack!", "Did you really just leave that hanging?!", "Blood in the water!"],
+                    checkmate_win: ["CHECKMATE! Total domination!", "Crushed! Wanna try surviving longer next time?"],
+                    checkmate_loss: ["Whoa... you survived my storm?! Rematch right now!", "Fair play—you actually punched back harder."],
+                    table_flip: ["HAHA! Even your rage-flip has great form!", "Flipping the board? I'll count that as a KO!"]
+                }
+            },
+            'Tactician': {
+                icon: 'crosshair', color: 'text-amber-400', pill: 'bg-amber-500/15 border-amber-500/40 text-amber-300',
+                baseAggression: 72, chaosBonus: 0, defaultSpeed: 'blitz',
+                banter: {
+                    opening: ["Every square is a trap if you miss one line.", "Let's test your calculation today.", "Sharp lines only—stay alert."],
+                    bot_capture: ["Forks, pins, skewers—just as calculated.", "That piece was doomed three moves ago.", "Clean tactical pickup."],
+                    check: ["Check. Did you see the follow-up?", "A little tactical tempo—Check!", "Check! Watch the back rank."],
+                    player_blunder: ["Aha! That walks straight into a tactic!", "You missed a hidden fork right there.", "Evaluation just spiked—thanks!"],
+                    checkmate_win: ["Mate calculated to the last tempo.", "Checkmate! Pure geometry."],
+                    checkmate_loss: ["Brilliant tactic—you out-calculated me!", "Tip of the cap. Clean combination."],
+                    table_flip: ["No tactic can save flying wooden pieces!", "Plot twist: the board itself was the sacrifice!"]
+                }
+            },
+            'Solid Fortress': {
+                icon: 'shield', color: 'text-sky-400', pill: 'bg-sky-500/15 border-sky-500/40 text-sky-300',
+                baseAggression: 20, chaosBonus: -3, defaultSpeed: 'classical',
+                banter: {
+                    opening: ["Brick by brick. Try breaking through my fortress.", "Patience wins championships.", "Zero weaknesses—come and get me."],
+                    bot_capture: ["Methodical. Every loose pawn gets collected.", "Overextended. I'll gladly take that.", "Solid trade, clean advantage."],
+                    check: ["A calm, positional check.", "Check—keeping your king uncomfortable.", "Quiet precision. Check."],
+                    player_blunder: ["Impatience always leaves cracks in the wall.", "Too hasty—I'll happily punish that.", "That weakens your entire structure."],
+                    checkmate_win: ["The fortress held. Checkmate.", "Slow squeeze, inevitable mate."],
+                    checkmate_loss: ["You actually cracked my wall! Respect.", "Well played—you broke the fortress."],
+                    table_flip: ["Whoa! Even my stone wall couldn't stop THAT flip!", "Understandable. The fortress can be frustrating."]
+                }
+            },
+            'Gambit Lover': {
+                icon: 'swords', color: 'text-orange-400', pill: 'bg-orange-500/15 border-orange-500/40 text-orange-300',
+                baseAggression: 92, chaosBonus: 5, defaultSpeed: 'blitz',
+                banter: {
+                    opening: ["Who needs pawns when you have initiative?!", "Accept my gambit if you dare!", "Material is temporary—glory is forever!"],
+                    bot_capture: ["Payback for all those sacrificed pawns!", "Boom! Initiative cashed in!", "And THAT is why we play gambits!"],
+                    check: ["CHECK! Feel the swashbuckling magic!", "Check! The king hunt is officially on!", "Romantic chess lives—Check!"],
+                    player_blunder: ["Ooh, spicy mistake! Time for fireworks!", "You stepped right into my trap!", "Sacrifice incoming... wait, you just gave it for free!"],
+                    checkmate_win: ["CHECKMATE! Immortal game material!", "Style points: 10/10. Checkmate!"],
+                    checkmate_loss: ["My gambit backfired gloriously! Again!", "Okay, maybe I sacrificed ONE pawn too many..."],
+                    table_flip: ["THE ULTIMATE GAMBIT—SACRIFICING THE ENTIRE BOARD!", "Now THAT'S romantic chess!"]
+                }
+            },
+            'Endgame Surgeon': {
+                icon: 'compass', color: 'text-teal-400', pill: 'bg-teal-500/15 border-teal-500/40 text-teal-300',
+                baseAggression: 46, chaosBonus: -4, defaultSpeed: 'classical',
+                banter: {
+                    opening: ["Trade the queens whenever you're ready—I'll win the endgame.", "Clean moves. Clinical technique.", "Every pawn structure tells a story."],
+                    bot_capture: ["Simplifying toward a winning endgame.", "Surgical removal.", "One step closer to an unstoppable passed pawn."],
+                    check: ["Precision check. Cutting off your king.", "Check—every square accounted for.", "Clinical tempo. Check."],
+                    player_blunder: ["That pawn structure is terminal now.", "A fatal endgame concession.", "Scalpel out—converting this cleanly."],
+                    checkmate_win: ["Flawless conversion. Checkmate.", "Checkmate—pure endgame technique."],
+                    checkmate_loss: ["Impeccable precision from you. Well done.", "You beat the surgeon at their own game!"],
+                    table_flip: ["Diagnosis: acute board-altitude disorder.", "Well, that certainly simplifies the position!"]
+                }
+            },
+            'Chaotic Wildcard': {
+                icon: 'sparkles', color: 'text-fuchsia-400', pill: 'bg-fuchsia-500/15 border-fuchsia-500/40 text-fuchsia-300',
+                baseAggression: 70, chaosBonus: 12, defaultSpeed: 'blitz',
+                banter: {
+                    opening: ["I don't even know my next move—good luck predicting it!", "Theory? Never heard of her!", "Let's make this weird."],
+                    bot_capture: ["YOINK! Mine now!", "Wait, that actually worked?!", "Chaos reigns!"],
+                    check: ["Surprise CHECK! Bet you didn't expect that!", "Boo! Check!", "Check out of nowhere!"],
+                    player_blunder: ["WAIT A SECOND—even I saw that one!", "Two agents of chaos, one hilarious blunder!", "Ohhh, spicy gift!"],
+                    checkmate_win: ["Wait... I actually checkmated you?! HAHA!", "Task failed successfully: CHECKMATE!"],
+                    checkmate_loss: ["Okay, my chaos plan needed 3% more logic. GG!", "You tamed the chaos! Respect."],
+                    table_flip: ["YESSS!! MAXIMUM CHAOS ACHIEVED!!", "10/10 table flip! Do it again!"]
+                }
+            },
+            'Speed Demon': {
+                icon: 'zap', color: 'text-yellow-300', pill: 'bg-yellow-500/15 border-yellow-400/40 text-yellow-200',
+                baseAggression: 76, chaosBonus: 3, defaultSpeed: 'bullet',
+                banter: {
+                    opening: ["Tick-tock! I move in 150ms—keep up!", "Hope your mouse is warmed up. Go!", "Bullet pace only. Blink and you'll lose."],
+                    bot_capture: ["Too slow—snatched it!", "Snap! Check your clock!", "Blink and it's gone."],
+                    check: ["Quick check! Keep moving!", "Check! Clock's ticking!", "Fast check—react!"],
+                    player_blunder: ["Gotcha in the time scramble!", "Panic move! I'll take it!", "Speed kills!"],
+                    checkmate_win: ["Lightning mate! Too fast!", "Checkmate—and I barely used 5 seconds!"],
+                    checkmate_loss: ["Whoa, you actually matched my pace! Rematch!", "Fast hands! You got me."],
+                    table_flip: ["Fastest table flip in the West!", "Sub-second rage flip—respect the APM!"]
+                }
+            }
+        };
+
+        const BOT_TIER_NAMES = {
+            beginner: [
+                'Pebble', 'Milo', 'Bramble', 'Tinker', 'Nutmeg', 'Pip', 'Sprout',
+                'Waffle', 'Biscuit', 'Clover', 'Puddle', 'Doodle', 'Acorn', 'Gizmo',
+                'Button', 'Noodle', 'Pickles', 'Barnaby', 'Cricket', 'Ziggy', 'Muffin'
+            ],
+            casual: [
+                'Sunny', 'Juno', 'Kip', 'Breezy', 'Theo', 'Maple', 'Scooter',
+                'Felix', 'Hazel', 'Rocco', 'Poppy', 'Otis', 'Pepper', 'Coby',
+                'Wren', 'Toby', 'Lulu', 'Dexter', 'Penny', 'Rusty', 'Sasha'
+            ],
+            club: [
+                'Clara', 'Devon', 'Maren', 'Nolan', 'Tessa', 'Gideon', 'Priya',
+                'Marco', 'Nadia', 'Bram', 'Soren', 'Elena', 'Caleb', 'Amina',
+                'Tomas', 'Kira', 'Julian', 'Freya', 'Hector', 'Maya', 'Victor'
+            ],
+            tournament: [
+                'Vex', 'Kestrel', 'Dorian', 'Zara', 'Alaric', 'Sable', 'Corvus',
+                'Lyra', 'Cassian', 'Nyx', 'Garrick', 'Rhea', 'Stellan', 'Vesper',
+                'Ronan', 'Astrid', 'Marek', 'Isolde', 'Tarek', 'Selene', 'Orin'
+            ],
+            master: [
+                'Karpovian', 'Aurelius', 'Mikhail', 'Valeria', 'Nikolai', 'Beatrice', 'Levon',
+                'Anatoly', 'Svetlana', 'Tigran', 'Vasilis', 'Katarina', 'Henrik', 'Miriam',
+                'Sergei', 'Eleanor', 'Dmitri', 'Celine', 'Arjun', 'Natasha', 'Kaspar'
+            ],
+            grandmaster: [
+                'Obsidian', 'Valkyrie-X', 'Kronos', 'Hyperion', 'Aether-9', 'Titan', 'Sovereign',
+                'Nemesis', 'Solstice', 'Zenith', 'Eclipse', 'Apex Zero', 'Helios', 'Vanguard',
+                'Monolith', 'Aegis Prime', 'Spectre-19', 'Orion', 'Prometheus', 'Omega-SF', 'Chrono Prime'
+            ]
+        };
+
+        const ARCHETYPE_LIST = Object.keys(BOT_ARCHETYPES);
+
+        function buildBotRoster() {
+            const roster = [];
+            BOT_TIERS.forEach((tier, tierIdx) => {
+                const names = BOT_TIER_NAMES[tier.id] || [];
+                const count = names.length;
+                for (let i = 0; i < count; i++) {
+                    const frac = count > 1 ? i / (count - 1) : 0;
+                    const elo = Math.round((tier.minElo + (tier.maxElo - tier.minElo) * frac) / 5) * 5;
+                    const archetype = ARCHETYPE_LIST[(tierIdx * 3 + i) % ARCHETYPE_LIST.length];
+                    const archMeta = BOT_ARCHETYPES[archetype];
+                    // Smooth human-like chaos scaling: 200 ELO ~34% down to 2800 ELO ~0%
+                    const baseChaos = Math.max(0, Math.round(34 - ((elo - 200) / 2600) * 34));
+                    const chaosRate = Math.max(0, Math.min(40, baseChaos + (elo >= 2500 ? 0 : archMeta.chaosBonus)));
+                    const aggression = Math.max(5, Math.min(98, archMeta.baseAggression + ((i % 3) - 1) * 5));
+                    const speed = archetype === 'Speed Demon' ? 'bullet' : (tierIdx >= 4 && i % 2 === 0 ? 'classical' : archMeta.defaultSpeed);
+                    roster.push({
+                        id: `bot_${tier.id}_${String(i + 1).padStart(2, '0')}`,
+                        name: names[i],
+                        tier: tier.id,
+                        tierLabel: tier.label,
+                        elo,
+                        archetype,
+                        icon: archMeta.icon,
+                        color: archMeta.color,
+                        pill: archMeta.pill,
+                        aggression,
+                        chaosRate,
+                        speed,
+                        isCustom: false
+                    });
+                }
+            });
+            return roster;
+        }
+
+        const BOT_ROSTER = buildBotRoster(); // 126 distinct bots (21 per tier x 6 tiers)
+
+        function loadDefeatedBotsSet() {
+            try {
+                const raw = localStorage.getItem(DEFEATED_BOTS_KEY);
+                const parsed = raw ? JSON.parse(raw) : [];
+                return new Set(Array.isArray(parsed) ? parsed : []);
+            } catch (e) { return new Set(); }
+        }
+
+        function saveDefeatedBotsSet(setObj) {
+            try { localStorage.setItem(DEFEATED_BOTS_KEY, JSON.stringify(Array.from(setObj))); } catch (e) {}
+        }
+
+        function loadCustomBots() {
+            try {
+                const raw = localStorage.getItem(CUSTOM_BOTS_KEY);
+                const parsed = raw ? JSON.parse(raw) : [];
+                return Array.isArray(parsed) ? parsed : [];
+            } catch (e) { return []; }
+        }
+
+        function saveCustomBots(list) {
+            try { localStorage.setItem(CUSTOM_BOTS_KEY, JSON.stringify(list)); } catch (e) {}
+        }
+
+        function inferTierFromElo(elo) {
+            const val = Number(elo) || 1200;
+            for (const t of BOT_TIERS) {
+                if (val <= t.maxElo) return t;
+            }
+            return BOT_TIERS[BOT_TIERS.length - 1];
+        }
+
+        function inferArchetypeFromSliders(aggression, chaosRate, speed) {
+            if (speed === 'bullet' && aggression >= 60) return 'Speed Demon';
+            if (chaosRate >= 25) return 'Chaotic Wildcard';
+            if (aggression >= 82) return 'Aggressor';
+            if (aggression >= 68) return 'Gambit Lover';
+            if (aggression <= 28) return 'Solid Fortress';
+            if (aggression <= 45) return 'Endgame Surgeon';
+            return 'Tactician';
+        }
+
+        app.stockfish = {
+            isThinking: false,
+            roster: BOT_ROSTER,
+            defeatedIds: loadDefeatedBotsSet(),
+            customBots: loadCustomBots(),
+            activeBotId: (() => {
+                try { return localStorage.getItem(SELECTED_BOT_KEY) || 'bot_club_10'; } catch (e) { return 'bot_club_10'; }
+            })(),
+            worker: null,
+            engineType: 'stockfish', // 'stockfish' | 'fallback'
+            uciOk: false,
+            isReady: false,
+            pendingSearch: null,
+            requestId: 0,
+            activeRequestId: 0,
+            searchStartedAt: 0,
+            multiPvCandidates: {},
+            lastEvalCp: null,
+            banterTimer: null,
+            watchdogTimer: null,
+            initTimeout: null,
+
+            getAllBots: function() {
+                return [...this.customBots, ...this.roster];
+            },
+
+            getBotById: function(id) {
+                return this.getAllBots().find(b => b.id === id) || this.roster.find(b => b.id === 'bot_club_10') || this.roster[0];
+            },
+
+            getActiveBot: function() {
+                return this.getBotById(this.activeBotId);
+            },
+
+            getDefeatedLadderCount: function() {
+                let count = 0;
+                for (let i = 0; i < this.roster.length; i++) {
+                    if (this.defeatedIds.has(this.roster[i].id)) count++;
+                }
+                return count;
+            },
+
+            getTierProgress: function(tierId) {
+                const inTier = this.roster.filter(b => b.tier === tierId);
+                const done = inTier.filter(b => this.defeatedIds.has(b.id)).length;
+                return { done, total: inTier.length };
+            },
+
+            markBotDefeated: function(bot) {
+                if (!bot || !bot.id) return false;
+                const isNew = !this.defeatedIds.has(bot.id);
+                this.defeatedIds.add(bot.id);
+                saveDefeatedBotsSet(this.defeatedIds);
+                this.syncPresetUI();
+                return isNew;
+            },
+
+            saveCustomBot: function(draft) {
+                const cleanName = String(draft.name || '').trim().slice(0, 26) || 'Custom CPU';
+                const elo = Math.max(200, Math.min(2800, Math.round((Number(draft.elo) || 1400) / 25) * 25));
+                const aggression = Math.max(0, Math.min(100, Math.round(Number(draft.aggression) || 50)));
+                const chaosRate = Math.max(0, Math.min(40, Math.round(Number(draft.chaosRate) || 0)));
+                const speed = ['bullet', 'blitz', 'classical'].includes(draft.speed) ? draft.speed : 'blitz';
+                const archetype = inferArchetypeFromSliders(aggression, chaosRate, speed);
+                const archMeta = BOT_ARCHETYPES[archetype] || BOT_ARCHETYPES['Tactician'];
+                const tierObj = inferTierFromElo(elo);
+                const allowedIcons = ['cpu', 'flame', 'shield', 'zap', 'crown', 'swords', 'compass', 'sparkles'];
+                const icon = allowedIcons.includes(draft.icon) ? draft.icon : archMeta.icon;
+
+                const newBot = {
+                    id: `custom_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+                    name: cleanName,
+                    tier: tierObj.id,
+                    tierLabel: tierObj.label,
+                    elo,
+                    archetype,
+                    icon,
+                    color: archMeta.color,
+                    pill: archMeta.pill,
+                    aggression,
+                    chaosRate,
+                    speed,
+                    isCustom: true
+                };
+                this.customBots.unshift(newBot);
+                if (this.customBots.length > 24) this.customBots = this.customBots.slice(0, 24);
+                saveCustomBots(this.customBots);
+                this.selectBot(newBot.id, true);
+                return newBot;
+            },
+
+            deleteCustomBot: function(botId) {
+                this.customBots = this.customBots.filter(b => b.id !== botId);
+                saveCustomBots(this.customBots);
+                if (this.activeBotId === botId) {
+                    this.activeBotId = 'bot_club_10';
+                    try { localStorage.setItem(SELECTED_BOT_KEY, this.activeBotId); } catch (e) {}
+                }
+                this.syncPresetUI();
+                renderModals();
+            },
+
+            selectBot: function(botId, silent = false) {
+                const bot = this.getBotById(botId);
+                if (!bot) return null;
+                this.activeBotId = bot.id;
+                try { localStorage.setItem(SELECTED_BOT_KEY, bot.id); } catch (e) {}
+                if (this.worker && this.engineType === 'stockfish' && this.uciOk) {
+                    this.applyBotUciOptions(bot);
+                }
+                this.syncPresetUI();
+                if (!silent) {
+                    app.showToast(`Selected ${bot.name} (${bot.elo} ELO • ${bot.archetype})`, false);
+                }
+                return bot;
+            },
+
+            // Backward compatibility with legacy preset keys if called
+            setDifficulty: function(presetKey, silent = false) {
+                const map = { casual: 'bot_casual_07', club: 'bot_club_10', tournament: 'bot_tournament_12', grandmaster: 'bot_grandmaster_18' };
+                this.selectBot(map[presetKey] || presetKey, silent);
+            },
+
+            computeEngineParams: function(bot) {
+                const elo = Math.max(200, Math.min(2800, Number(bot.elo) || 1200));
+                const skillLevel = Math.max(0, Math.min(20, Math.round(((elo - 200) / 2600) * 20)));
+                const useUciElo = elo >= 1320 && elo < 2750;
+                const baseDepth = elo < 600 ? 3 : (elo < 1000 ? 5 : (elo < 1500 ? 8 : (elo < 2000 ? 11 : (elo < 2450 ? 14 : 16))));
+                let movetime = 360;
+                let minDelayMs = 320;
+                if (bot.speed === 'bullet') {
+                    movetime = 135;
+                    minDelayMs = 150;
+                } else if (bot.speed === 'classical') {
+                    movetime = Math.min(1150, 550 + Math.round((elo / 2800) * 550));
+                    minDelayMs = 620 + Math.round(Math.random() * 480);
+                } else {
+                    movetime = Math.min(680, 240 + Math.round((elo / 2800) * 400));
+                    minDelayMs = 280 + Math.round(Math.random() * 180);
+                }
+                const fallbackDepth = elo < 700 ? 1 : (elo < 1500 ? 2 : 3);
+                return { elo, skillLevel, useUciElo, depth: baseDepth, movetime, minDelayMs, fallbackDepth };
+            },
+
+            applyBotUciOptions: function(bot) {
+                if (!this.worker || this.engineType !== 'stockfish' || !this.uciOk) return;
+                const p = this.computeEngineParams(bot);
+                this.isReady = false;
+                this.worker.postMessage('setoption name MultiPV value 3');
+                if (p.useUciElo) {
+                    this.worker.postMessage('setoption name UCI_LimitStrength value true');
+                    this.worker.postMessage(`setoption name UCI_Elo value ${p.elo}`);
+                } else {
+                    this.worker.postMessage('setoption name UCI_LimitStrength value false');
+                }
+                this.worker.postMessage(`setoption name Skill Level value ${p.skillLevel}`);
+                this.worker.postMessage('isready');
+            },
+
+            sayBanter: function(eventType, botOverride = null) {
+                const bot = botOverride || this.getActiveBot();
+                if (!bot) return;
+                const arch = BOT_ARCHETYPES[bot.archetype] || BOT_ARCHETYPES['Tactician'];
+                const lines = (arch.banter && arch.banter[eventType]) || [];
+                if (!lines.length) return;
+                const line = lines[Math.floor(Math.random() * lines.length)];
+
+                const bubble = getEl('bot-banter-bubble');
+                const bubbleName = getEl('bot-banter-name');
+                const bubbleText = getEl('bot-banter-text');
+                if (bubble && bubbleName && bubbleText) {
+                    bubbleName.textContent = `${bot.name} (${bot.elo})`;
+                    bubbleText.textContent = line;
+                    bubble.classList.remove('hidden', 'opacity-0', 'translate-y-2');
+                    bubble.classList.add('opacity-100', 'translate-y-0');
+                    if (this.banterTimer) clearTimeout(this.banterTimer);
+                    this.banterTimer = setTimeout(() => {
+                        bubble.classList.remove('opacity-100', 'translate-y-0');
+                        bubble.classList.add('opacity-0', 'translate-y-2');
+                        setTimeout(() => bubble.classList.add('hidden'), 260);
+                    }, 3400);
+                }
+            },
+
+            syncPresetUI: function() {
+                const bot = this.getActiveBot();
+                const badge = getEl('ai-engine-badge');
+                if (badge) {
+                    badge.textContent = this.engineType === 'stockfish' ? 'Stockfish 19 WASM' : 'JS Minimax Fallback';
+                }
+                const nameEl = getEl('hud-bot-name');
+                const metaEl = getEl('hud-bot-meta');
+                const progEl = getEl('hud-ladder-progress');
+                if (nameEl && bot) nameEl.textContent = `${bot.name} (${bot.elo})`;
+                if (metaEl && bot) metaEl.textContent = `${bot.archetype}${bot.isCustom ? ' • Custom' : ''}`;
+                if (progEl) progEl.textContent = `${this.getDefeatedLadderCount()}/${this.roster.length} Defeated`;
+
+                if (state.activeGame && state.activeGame.isBot && bot) {
+                    const topLabel = getEl('ui-clock-top-label');
+                    if (topLabel) topLabel.innerText = `${bot.name} • ${bot.elo}`;
+                }
+            },
+
+            clearTimers: function() {
+                if (this.watchdogTimer) { clearTimeout(this.watchdogTimer); this.watchdogTimer = null; }
+                if (this.initTimeout) { clearTimeout(this.initTimeout); this.initTimeout = null; }
+            },
+
+            cancelSearch: function() {
+                this.requestId++;
+                this.activeRequestId = 0;
+                this.pendingSearch = null;
+                this.multiPvCandidates = {};
+                this.isThinking = false;
+                if (this.watchdogTimer) { clearTimeout(this.watchdogTimer); this.watchdogTimer = null; }
+                if (this.worker && this.engineType === 'stockfish' && this.uciOk) {
+                    try { this.worker.postMessage('stop'); } catch (e) {}
+                }
+            },
+
+            destroy: function() {
+                this.cancelSearch();
+                this.clearTimers();
+                if (this.banterTimer) { clearTimeout(this.banterTimer); this.banterTimer = null; }
+                if (this.worker) {
+                    try { this.worker.terminate(); } catch (e) {}
+                    this.worker = null;
+                }
+                this.uciOk = false;
+                this.isReady = false;
+                this.lastEvalCp = null;
+            },
+
+            initFallbackWorker: function(reason = '') {
+                if (reason) console.warn('Stockfish WASM unavailable, switching to JS AI fallback:', reason);
+                this.clearTimers();
+                if (this.worker) {
+                    try { this.worker.terminate(); } catch (e) {}
+                    this.worker = null;
+                }
+                this.engineType = 'fallback';
+                this.uciOk = true;
+                this.isReady = true;
                 const blob = new Blob([botWorkerCode], { type: 'application/javascript' });
                 const blobUrl = URL.createObjectURL(blob);
                 this.worker = new Worker(blobUrl);
                 URL.revokeObjectURL(blobUrl);
                 this.worker.onmessage = (e) => {
-                    const { bestMove } = e.data;
-                    if (bestMove) app.executeMoveAR(bestMove, true).then(() => this.isThinking = false);
-                    else this.isThinking = false;
+                    const { bestMove } = e.data || {};
+                    if (!this.isThinking || !app.ar.game || app.ar.game.game_over()) {
+                        this.isThinking = false;
+                        return;
+                    }
+                    const bot = this.getActiveBot();
+                    const chosen = this.selectStyledMove([], bestMove ? `${bestMove.from}${bestMove.to}${bestMove.promotion || ''}` : null, app.ar.game, bot);
+                    this.commitBotMove(chosen || bestMove, bot);
                 };
+                this.syncPresetUI();
+                if (this.pendingSearch) {
+                    const req = this.pendingSearch;
+                    this.pendingSearch = null;
+                    this.dispatchSearch(req);
+                }
             },
+
+            parseUciToChessMove: function(uciMove, game) {
+                if (!uciMove || uciMove === '(none)' || uciMove.length < 4 || !game) return null;
+                const from = uciMove.slice(0, 2);
+                const to = uciMove.slice(2, 4);
+                const promotion = uciMove.length >= 5 ? uciMove[4].toLowerCase() : undefined;
+                const legal = game.moves({ verbose: true });
+                return legal.find(m =>
+                    m.from === from &&
+                    m.to === to &&
+                    (!promotion || m.promotion === promotion)
+                ) || legal.find(m => m.from === from && m.to === to) || null;
+            },
+
+            parseInfoMultiPvLine: function(line) {
+                if (!line.startsWith('info ') || !line.includes(' pv ')) return;
+                const pvMatch = line.match(/\bmultipv\s+(\d+)/);
+                const pvIdx = pvMatch ? parseInt(pvMatch[1], 10) : 1;
+                const scoreMatch = line.match(/\bscore\s+(cp|mate)\s+(-?\d+)/);
+                const moveMatch = line.match(/\bpv\s+([a-h][1-8][a-h][1-8][qrbn]?)/);
+                if (!moveMatch) return;
+                let scoreCp = 0;
+                if (scoreMatch) {
+                    const val = parseInt(scoreMatch[2], 10);
+                    scoreCp = scoreMatch[1] === 'mate' ? (val >= 0 ? 10000 - val * 10 : -10000 - val * 10) : val;
+                }
+                this.multiPvCandidates[pvIdx] = { pvIdx, uci: moveMatch[1], scoreCp };
+            },
+
+            selectStyledMove: function(candidates, bestUci, game, bot) {
+                const legal = game.moves({ verbose: true });
+                if (legal.length === 0) return null;
+
+                // Resolve MultiPV candidates to chess.js verbose moves
+                const resolved = [];
+                const seen = new Set();
+                candidates.sort((a, b) => a.pvIdx - b.pvIdx).forEach(c => {
+                    const mv = this.parseUciToChessMove(c.uci, game);
+                    if (mv && !seen.has(mv.san)) {
+                        seen.add(mv.san);
+                        resolved.push({ ...c, move: mv });
+                    }
+                });
+                if (bestUci) {
+                    const bm = this.parseUciToChessMove(bestUci, game);
+                    if (bm && !seen.has(bm.san)) {
+                        seen.add(bm.san);
+                        resolved.unshift({ pvIdx: 0, uci: bestUci, scoreCp: resolved[0]?.scoreCp ?? 0, move: bm });
+                    }
+                }
+                if (resolved.length === 0) return legal[0];
+
+                const topScore = resolved[0].scoreCp;
+
+                // 1. Controlled human-like blunder/inaccuracy roll scaled to ELO & Chaos slider
+                const chaosPct = Math.max(0, Math.min(40, Number(bot.chaosRate) || 0));
+                if (chaosPct > 0 && Math.random() * 100 < chaosPct) {
+                    // For low ELO (<900) or high chaos (>=25%), pick a realistic human inaccuracy from all legal moves
+                    if (bot.elo < 900 || chaosPct >= 25) {
+                        const pool = legal.length > 1 ? legal : resolved.map(r => r.move);
+                        // Slight bias away from instant king-suicide while allowing genuine beginner slips
+                        const weighted = pool.filter(m => m.piece !== 'k' || m.flags.includes('k') || m.flags.includes('q'));
+                        const pickFrom = weighted.length > 0 ? weighted : pool;
+                        return pickFrom[Math.floor(Math.random() * pickFrom.length)];
+                    }
+                    // Mid-tier chaos: pick #2 or #3 MultiPV candidate so mistakes feel natural, not random
+                    if (resolved.length >= 2) {
+                        const altIdx = resolved.length >= 3 && Math.random() < 0.45 ? 2 : 1;
+                        return resolved[altIdx].move;
+                    }
+                }
+
+                // 2. Personality-weighted scoring across MultiPV candidates within ELO tolerance
+                const toleranceCp = Math.max(25, Math.round((2800 - bot.elo) * 0.085)) + (bot.aggression >= 75 ? 35 : 0);
+                const eligible = resolved.filter(c => (topScore - c.scoreCp) <= toleranceCp);
+                const pool = eligible.length > 0 ? eligible : [resolved[0]];
+                if (pool.length === 1) return pool[0].move;
+
+                const isBlack = game.turn() === 'b';
+                const pieceCount = game.board().reduce((acc, row) => acc + row.filter(Boolean).length, 0);
+
+                let bestChoice = pool[0];
+                let bestWeight = -Infinity;
+
+                for (let i = 0; i < pool.length; i++) {
+                    const cand = pool[i];
+                    const mv = cand.move;
+                    let w = cand.scoreCp;
+                    const isCapture = Boolean(mv.captured) || mv.flags.includes('c') || mv.flags.includes('e');
+                    const isCastle = mv.flags.includes('k') || mv.flags.includes('q');
+                    const isCheck = mv.san.includes('+') || mv.san.includes('#');
+                    const isPromo = Boolean(mv.promotion);
+                    const fromRank = parseInt(mv.from[1], 10);
+                    const toRank = parseInt(mv.to[1], 10);
+                    const forwardDelta = isBlack ? (fromRank - toRank) : (toRank - fromRank);
+
+                    if (bot.archetype === 'Aggressor' || bot.archetype === 'Gambit Lover' || bot.aggression >= 70) {
+                        if (isCheck) w += 65;
+                        if (isCapture) w += 42;
+                        if (mv.piece === 'p' && forwardDelta > 0) w += 26;
+                        if (forwardDelta > 0) w += 18;
+                        if (isPromo) w += 75;
+                    } else if (bot.archetype === 'Solid Fortress' || bot.aggression <= 30) {
+                        if (isCastle) w += 95;
+                        if (!isCapture && forwardDelta >= 0 && forwardDelta <= 2 && (mv.piece === 'n' || mv.piece === 'b')) w += 32;
+                        if (mv.piece === 'p' && forwardDelta === 2 && (mv.from[0] === 'f' || mv.from[0] === 'g' || mv.from[0] === 'h')) w -= 25;
+                    } else if (bot.archetype === 'Tactician') {
+                        if (isCheck) w += 55;
+                        if (isCapture) w += 36;
+                        if (isPromo) w += 80;
+                    } else if (bot.archetype === 'Endgame Surgeon') {
+                        // In endgames (<=14 pieces) stick strictly to top engine accuracy; in middlegame favor clean trades when ahead
+                        if (pieceCount <= 14) w += (cand.pvIdx === 1 ? 60 : 0);
+                        else if (topScore > 60 && isCapture) w += 35;
+                    } else if (bot.archetype === 'Speed Demon') {
+                        if (isCheck) w += 35;
+                        if (isCapture) w += 25;
+                    }
+
+                    // Slight jitter so repeated games against the same bot stay fresh
+                    w += (Math.random() - 0.5) * (bot.elo < 1800 ? 18 : 6);
+                    if (w > bestWeight) {
+                        bestWeight = w;
+                        bestChoice = cand;
+                    }
+                }
+                return bestChoice.move;
+            },
+
+            commitBotMove: function(chessMove, bot) {
+                if (!chessMove || !app.ar.game || app.ar.game.game_over()) {
+                    this.isThinking = false;
+                    return;
+                }
+                const params = this.computeEngineParams(bot);
+                const elapsed = performance.now() - (this.searchStartedAt || performance.now());
+                const waitMore = Math.max(0, params.minDelayMs - elapsed);
+                const reqId = this.requestId;
+
+                setTimeout(() => {
+                    if (reqId !== this.requestId || !app.ar.game || app.ar.game.game_over()) {
+                        this.isThinking = false;
+                        return;
+                    }
+                    const histLenBefore = app.ar.game.history().length;
+                    const topEval = this.multiPvCandidates[1]?.scoreCp ?? null;
+                    const playerBlundered = (topEval !== null && this.lastEvalCp !== null && (topEval - this.lastEvalCp) >= 220);
+                    if (topEval !== null) this.lastEvalCp = topEval;
+
+                    app.executeMoveAR(chessMove, true).then(() => {
+                        this.isThinking = false;
+                        if (!app.ar.game) return;
+                        if (app.ar.game.in_checkmate()) {
+                            this.sayBanter('checkmate_win', bot);
+                        } else if (histLenBefore <= 1) {
+                            this.sayBanter('opening', bot);
+                        } else if (playerBlundered) {
+                            this.sayBanter('player_blunder', bot);
+                        } else if (app.ar.game.in_check()) {
+                            this.sayBanter('check', bot);
+                        } else if (chessMove.captured && Math.random() < 0.72) {
+                            this.sayBanter('bot_capture', bot);
+                        }
+                    });
+                }, waitMore);
+            },
+
+            init: function() {
+                if (this.worker) return;
+                this.clearTimers();
+                this.uciOk = false;
+                this.isReady = false;
+                try {
+                    const sfWorker = new Worker(STOCKFISH_WORKER_URL);
+                    this.worker = sfWorker;
+                    this.engineType = 'stockfish';
+
+                    sfWorker.onerror = (err) => {
+                        this.initFallbackWorker(err?.message || 'Worker error');
+                    };
+                    sfWorker.onmessageerror = () => {
+                        this.initFallbackWorker('Worker message error');
+                    };
+
+                    sfWorker.onmessage = (e) => {
+                        const line = typeof e.data === 'string' ? e.data.trim() : '';
+                        if (!line) return;
+
+                        if (line === 'uciok') {
+                            this.uciOk = true;
+                            if (this.initTimeout) { clearTimeout(this.initTimeout); this.initTimeout = null; }
+                            sfWorker.postMessage('ucinewgame');
+                            this.applyBotUciOptions(this.getActiveBot());
+                            return;
+                        }
+
+                        if (line === 'readyok') {
+                            this.isReady = true;
+                            this.syncPresetUI();
+                            if (this.pendingSearch) {
+                                const req = this.pendingSearch;
+                                this.pendingSearch = null;
+                                this.dispatchSearch(req);
+                            }
+                            return;
+                        }
+
+                        if (line.startsWith('info ')) {
+                            this.parseInfoMultiPvLine(line);
+                            return;
+                        }
+
+                        if (line.startsWith('bestmove')) {
+                            if (this.watchdogTimer) { clearTimeout(this.watchdogTimer); this.watchdogTimer = null; }
+                            const reqId = this.activeRequestId;
+                            this.activeRequestId = 0;
+                            if (!this.isThinking || reqId !== this.requestId || !app.ar.game || app.ar.game.game_over()) {
+                                this.isThinking = false;
+                                return;
+                            }
+                            const parts = line.split(/\s+/);
+                            const bestUci = parts[1];
+                            const bot = this.getActiveBot();
+                            const candidates = Object.values(this.multiPvCandidates);
+                            const chosen = this.selectStyledMove(candidates, bestUci, app.ar.game, bot);
+                            this.commitBotMove(chosen, bot);
+                        }
+                    };
+
+                    this.initTimeout = setTimeout(() => {
+                        if (!this.uciOk && this.engineType === 'stockfish') {
+                            this.initFallbackWorker('UCI handshake timed out');
+                        }
+                    }, 6000);
+
+                    sfWorker.postMessage('uci');
+                    this.syncPresetUI();
+                } catch (err) {
+                    this.initFallbackWorker(err?.message || 'Worker construction failed');
+                }
+            },
+
+            newGame: function() {
+                this.cancelSearch();
+                this.lastEvalCp = null;
+                if (this.worker && this.engineType === 'stockfish' && this.uciOk) {
+                    this.worker.postMessage('ucinewgame');
+                    this.applyBotUciOptions(this.getActiveBot());
+                }
+            },
+
+            dispatchSearch: function(req) {
+                if (!req || req.id !== this.requestId || !app.ar.game || app.ar.game.game_over()) {
+                    this.isThinking = false;
+                    return;
+                }
+                const bot = this.getActiveBot();
+                const params = this.computeEngineParams(bot);
+                this.multiPvCandidates = {};
+                this.searchStartedAt = performance.now();
+
+                if (this.engineType === 'stockfish' && this.worker) {
+                    this.activeRequestId = req.id;
+                    this.worker.postMessage(`position fen ${req.fen}`);
+                    this.worker.postMessage(`go depth ${params.depth} movetime ${params.movetime}`);
+                    if (this.watchdogTimer) clearTimeout(this.watchdogTimer);
+                    this.watchdogTimer = setTimeout(() => {
+                        if (this.isThinking && this.activeRequestId === req.id) {
+                            this.pendingSearch = req;
+                            this.initFallbackWorker('Search watchdog timed out');
+                        }
+                    }, params.movetime + 5000);
+                } else if (this.worker) {
+                    this.worker.postMessage({ fen: req.fen, depth: params.fallbackDepth });
+                } else {
+                    this.isThinking = false;
+                }
+            },
+
             makeMove: function() {
-                if (app.ar.game.game_over() || this.isThinking) return;
-                this.isThinking = true; app.updateGameStatusAR("AI is thinking...");
+                if (!app.ar.game || app.ar.game.game_over() || this.isThinking) return;
+                this.isThinking = true;
+                const bot = this.getActiveBot();
+                app.updateGameStatusAR(`${bot.name} (${bot.elo}) thinking...`);
                 if (!this.worker) this.init();
-                setTimeout(() => this.worker.postMessage({ fen: app.ar.game.fen(), depth: this.depth }), 100);
+                const req = { id: ++this.requestId, fen: app.ar.game.fen() };
+                if (this.engineType === 'stockfish' && !this.isReady) {
+                    this.pendingSearch = req;
+                } else {
+                    setTimeout(() => this.dispatchSearch(req), 40);
+                }
             }
         };
 
+        // Keep app.bot alias pointing to app.stockfish for full backward compatibility
+        app.bot = app.stockfish;
+        app.setAIDifficulty = (presetKey) => app.stockfish.setDifficulty(presetKey);
+
         // --- GLOBAL 360 / AR ARENA STATE ---
         app.ar = {
-            scene: null, camera: null, renderer: null, controls: null, boardGroup: null, highlightGroup: null, lastMoveGroup: null, selectedRingMesh: null, promoShockwaveMesh: null, promoShockwaveAnim: null, boardResetCancel: null, tableGroup: null, clockGroup: null, shadowPlane: null,
+            scene: null, camera: null, renderer: null, controls: null, boardGroup: null, highlightGroup: null, lastMoveGroup: null, selectedRingMesh: null, promoShockwaveMesh: null, promoShockwaveAnim: null, tableFlipAnim: null, boardResetCancel: null, tableGroup: null, clockGroup: null, shadowPlane: null,
             game: null, pieceMeshes: {}, capturedMeshes: [], capturedCount: {w:0, b:0}, selectedSquare: null, lastMove: null, currentLegalMoves: {}, raycaster: new THREE.Raycaster(), mouse: new THREE.Vector2(),
             stream: null, pointerDownTime: 0, animationId: null, squareSize: 0.1, isAnimating: false,
             rgbeLoader: new RGBELoader().setCrossOrigin('anonymous'), textureLoader: new THREE.TextureLoader().setCrossOrigin('anonymous'),
@@ -1325,6 +2102,53 @@
                 });
             },
 
+            // 8. Table Flip slam + cascading piece scatter impact SFX
+            playTableFlip: function() {
+                const ctx = this.init(); if (!ctx) return;
+                const dest = this.master || ctx.destination;
+                const t = ctx.currentTime;
+
+                // Heavy board slam sub-impact
+                const slam = ctx.createOscillator();
+                const slamGain = ctx.createGain();
+                slam.type = 'sine';
+                slam.frequency.setValueAtTime(160, t);
+                slam.frequency.exponentialRampToValueAtTime(28, t + 0.24);
+                slamGain.gain.setValueAtTime(0.001, t);
+                slamGain.gain.linearRampToValueAtTime(0.95, t + 0.005);
+                slamGain.gain.exponentialRampToValueAtTime(0.001, t + 0.32);
+                slam.connect(slamGain);
+                slamGain.connect(dest);
+                slam.start(t); slam.stop(t + 0.34);
+
+                // Wood slap noise burst
+                const burst = ctx.createBufferSource();
+                burst.buffer = this.noiseBuffer || this.createNoiseBuffer();
+                const bp = ctx.createBiquadFilter();
+                bp.type = 'bandpass'; bp.frequency.value = 650; bp.Q.value = 0.8;
+                const bGain = ctx.createGain();
+                bGain.gain.setValueAtTime(0.75, t);
+                bGain.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+                burst.connect(bp); bp.connect(bGain); bGain.connect(dest);
+                if (this.reverb) bGain.connect(this.reverb);
+                burst.start(t, 0, 0.16);
+
+                // Cascading clatter of flying chess pieces landing
+                for (let i = 0; i < 9; i++) {
+                    const dt = 0.14 + i * 0.075 + Math.random() * 0.04;
+                    const clack = ctx.createBufferSource();
+                    clack.buffer = this.noiseBuffer || this.createNoiseBuffer();
+                    const cf = ctx.createBiquadFilter();
+                    cf.type = 'bandpass'; cf.frequency.value = 1600 + Math.random() * 1400; cf.Q.value = 2.2;
+                    const cg = ctx.createGain();
+                    cg.gain.setValueAtTime(0.001, t + dt);
+                    cg.gain.linearRampToValueAtTime(0.24 * (1 - i / 12), t + dt + 0.003);
+                    cg.gain.exponentialRampToValueAtTime(0.001, t + dt + 0.032);
+                    clack.connect(cf); cf.connect(cg); cg.connect(dest);
+                    clack.start(t + dt, Math.random() * 0.8, 0.04);
+                }
+            },
+
             // Unified move SFX router (backward compatible with existing move/capture/check/checkmate calls)
             playMoveSound: function(isCapture, isCheck, isCheckmate = false, isVictory = true) {
                 if (!this.init()) return;
@@ -1587,6 +2411,12 @@
                                 </div>
                             </div>
 
+                            <!-- Bot Ladder Victory Progress Badge -->
+                            <div id="bot-defeated-pill" class="hidden mb-3 flex items-center gap-2 px-4 py-1.5 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-xs sm:text-sm font-black uppercase tracking-wider shadow-[0_0_20px_rgba(16,185,129,0.25)]">
+                                <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-400"></i>
+                                <span id="bot-defeated-text">Bot Defeated!</span>
+                            </div>
+
                             <!-- Mechanic #2: Incoming Rematch Offer Banner -->
                             <div id="rematch-offer-banner" class="hidden mb-3 flex items-center gap-2 px-4 py-1.5 rounded-full bg-yellow-500/15 border border-yellow-400/50 text-yellow-300 text-xs sm:text-sm font-black uppercase tracking-wider shadow-[0_0_20px_rgba(250,204,21,0.25)]">
                                 <i data-lucide="flame" class="w-4 h-4 text-yellow-400 animate-pulse"></i>
@@ -1602,9 +2432,22 @@
                                 <button id="btn-new-opponent" onclick="app.queueNewOpponent()" class="hidden bg-blue-600 text-white px-6 py-3 rounded-xl font-black uppercase tracking-wider hover:bg-blue-500 transition-colors shadow-[0_0_15px_rgba(37,99,235,0.4)] flex items-center justify-center min-w-[175px]"><i data-lucide="radar" class="w-5 h-5 inline-block mr-2"></i> New Opponent</button>
                                 <button id="btn-warmup-bot" onclick="app.warmupVsBot()" class="hidden bg-emerald-600/90 text-white px-5 py-3 rounded-xl font-black uppercase tracking-wider hover:bg-emerald-500 transition-colors border border-emerald-400/40 flex items-center justify-center text-sm"><i data-lucide="cpu" class="w-4 h-4 inline-block mr-2"></i> Warm up vs Bot</button>
                                 <button id="btn-play-again" onclick="app.resetGameAR()" class="bg-yellow-500 text-neutral-950 px-6 py-3 rounded-xl font-black uppercase tracking-wider hover:bg-yellow-400 transition-colors shadow-[0_0_15px_rgba(234,179,8,0.4)]"><i data-lucide="refresh-cw" class="w-5 h-5 inline-block mr-2 -mt-1"></i> Play Again</button>
+                                <button id="btn-next-bot" onclick="app.openBotSelector('ladder')" class="hidden bg-emerald-600 text-white px-5 py-3 rounded-xl font-black uppercase tracking-wider hover:bg-emerald-500 transition-colors shadow-[0_0_15px_rgba(16,185,129,0.35)]"><i data-lucide="trophy" class="w-4 h-4 inline-block mr-2 -mt-0.5"></i> Bot Ladder</button>
+                                <button id="btn-flip-table" onclick="app.triggerTableFlip()" class="bg-rose-600/90 hover:bg-rose-500 text-white px-5 py-3 rounded-xl font-black uppercase tracking-wider transition-colors border border-rose-400/40 shadow-[0_0_15px_rgba(225,29,72,0.35)]"><i data-lucide="flame" class="w-4 h-4 inline-block mr-1.5 -mt-0.5"></i> Flip Table</button>
                                 <button id="btn-gameover-leave" onclick="app.leaveMatch(true)" class="hidden bg-neutral-800 text-neutral-200 px-5 py-3 rounded-xl font-bold uppercase tracking-wider hover:bg-neutral-700 transition-colors border border-neutral-600"><i data-lucide="log-out" class="w-5 h-5 inline-block mr-2 -mt-1"></i> Exit</button>
                                 <button onclick="app.hideGameOverBanner()" class="bg-neutral-800 text-white px-5 py-3 rounded-xl font-bold uppercase tracking-wider hover:bg-neutral-700 transition-colors border border-neutral-600"><i data-lucide="eye" class="w-5 h-5 inline-block mr-2 -mt-1"></i> View Board</button>
                             </div>
+                        </div>
+                    </div>
+
+                    <!-- Bot Personality Banter Speech Bubble -->
+                    <div id="bot-banter-bubble" class="hidden opacity-0 translate-y-2 transition-all duration-250 fixed right-4 sm:right-6 top-[26%] z-40 max-w-[260px] sm:max-w-[300px] pointer-events-none">
+                        <div class="bg-neutral-900/95 backdrop-blur-md border border-yellow-500/60 rounded-2xl px-3.5 py-2.5 shadow-[0_0_25px_rgba(234,179,8,0.22)]">
+                            <div class="flex items-center gap-1.5 mb-1">
+                                <span class="w-2 h-2 rounded-full bg-yellow-400"></span>
+                                <span id="bot-banter-name" class="text-[10px] font-black uppercase tracking-wider text-yellow-400 truncate">Bot</span>
+                            </div>
+                            <p id="bot-banter-text" class="text-xs font-bold text-neutral-100 leading-snug"></p>
                         </div>
                     </div>
 
@@ -1656,14 +2499,36 @@
                                     <button onclick="app.randomizeEnvironment()" class="bg-yellow-500 text-neutral-950 px-3 py-2 rounded-lg font-black hover:bg-yellow-400 transition-colors shadow-sm shrink-0"><i data-lucide="dices" class="w-4 h-4"></i></button>
                                 </div>
                             </div>
-                            <div class="glass-panel p-1 rounded-xl pointer-events-auto flex gap-1 border border-neutral-700 w-full sm:w-auto bg-neutral-900/80 backdrop-blur-md items-center shadow-lg">
-                                <button onclick="app.findMatch()" id="btn-find-match" class="${state.activeGame ? 'hidden' : ''} flex-1 bg-blue-600 hover:bg-blue-500 text-white px-3 sm:px-4 py-2 rounded-lg font-black text-xs transition-colors shadow-[0_0_15px_rgba(37,99,235,0.4)] uppercase tracking-wide truncate">Find Match</button>
-                                <button onclick="app.playBot()" id="btn-play-bot" class="${state.activeGame ? 'hidden' : ''} flex-1 bg-green-600 hover:bg-green-500 text-white px-3 sm:px-4 py-2 rounded-lg font-black text-xs transition-colors shadow-[0_0_15px_rgba(22,163,74,0.4)] uppercase tracking-wide truncate">Play AI</button>
+                            <div class="flex flex-col items-stretch sm:items-end gap-2 w-full sm:w-auto">
+                                <div class="glass-panel p-1 rounded-xl pointer-events-auto flex gap-1 border border-neutral-700 w-full sm:w-auto bg-neutral-900/80 backdrop-blur-md items-center shadow-lg">
+                                    <button onclick="app.findMatch()" id="btn-find-match" class="${state.activeGame ? 'hidden' : ''} flex-1 bg-blue-600 hover:bg-blue-500 text-white px-3 sm:px-4 py-2 rounded-lg font-black text-xs transition-colors shadow-[0_0_15px_rgba(37,99,235,0.4)] uppercase tracking-wide truncate">Find Match</button>
+                                    <button onclick="app.playBot()" id="btn-play-bot" class="${state.activeGame ? 'hidden' : ''} flex-1 bg-green-600 hover:bg-green-500 text-white px-3 sm:px-4 py-2 rounded-lg font-black text-xs transition-colors shadow-[0_0_15px_rgba(22,163,74,0.4)] uppercase tracking-wide truncate">Play AI</button>
 
-                                <button onclick="app.openCurrentGameChat()" id="btn-arena-chat" class="${state.activeGame && !state.activeGame.isBot ? '' : 'hidden'} flex-1 bg-purple-600 hover:bg-purple-500 text-white px-3 sm:px-4 py-2 rounded-lg font-black text-xs transition-colors shadow-[0_0_15px_rgba(147,51,234,0.4)] uppercase tracking-wide truncate">Chat</button>
-                                <button onclick="app.toggleQuickChat()" id="btn-quick-chat" class="${state.activeGame && !state.activeGame.isBot ? '' : 'hidden'} flex-1 bg-pink-600 hover:bg-pink-500 text-white px-3 sm:px-4 py-2 rounded-lg font-black text-xs transition-colors shadow-[0_0_15px_rgba(219,39,119,0.4)] uppercase tracking-wide truncate">Quick</button>
+                                    <button onclick="app.openCurrentGameChat()" id="btn-arena-chat" class="${state.activeGame && !state.activeGame.isBot ? '' : 'hidden'} flex-1 bg-purple-600 hover:bg-purple-500 text-white px-3 sm:px-4 py-2 rounded-lg font-black text-xs transition-colors shadow-[0_0_15px_rgba(147,51,234,0.4)] uppercase tracking-wide truncate">Chat</button>
+                                    <button onclick="app.toggleQuickChat()" id="btn-quick-chat" class="${state.activeGame && !state.activeGame.isBot ? '' : 'hidden'} flex-1 bg-pink-600 hover:bg-pink-500 text-white px-3 sm:px-4 py-2 rounded-lg font-black text-xs transition-colors shadow-[0_0_15px_rgba(219,39,119,0.4)] uppercase tracking-wide truncate">Quick</button>
 
-                                <button onclick="app.leaveMatch()" id="btn-leave-match" class="${state.activeGame ? '' : 'hidden'} flex-1 bg-red-600 hover:bg-red-500 text-white px-3 sm:px-4 py-2 rounded-lg font-black text-xs transition-colors uppercase tracking-wide truncate shadow-[0_0_15px_rgba(220,38,38,0.4)]">Resign Match</button>
+                                    <button onclick="app.leaveMatch()" id="btn-leave-match" class="${state.activeGame ? '' : 'hidden'} flex-1 bg-red-600 hover:bg-red-500 text-white px-3 sm:px-4 py-2 rounded-lg font-black text-xs transition-colors uppercase tracking-wide truncate shadow-[0_0_15px_rgba(220,38,38,0.4)]">Resign Match</button>
+                                </div>
+
+                                <!-- Active Bot & 126-Bot Ladder / Custom CPU Lab Launcher -->
+                                <div id="ai-difficulty-panel" class="${state.activeGame && !state.activeGame.isBot ? 'hidden' : ''} pointer-events-auto glass-panel px-3 py-2.5 rounded-xl border border-neutral-700/90 bg-neutral-900/90 backdrop-blur-md shadow-lg min-w-[235px]">
+                                    <div class="flex items-center justify-between gap-2 mb-1">
+                                        <span id="hud-bot-name" class="text-xs font-black text-white truncate">Maren (1250)</span>
+                                        <span id="ai-engine-badge" class="text-[9px] font-bold uppercase tracking-wider text-emerald-400 shrink-0">Stockfish 19 WASM</span>
+                                    </div>
+                                    <div class="flex items-center justify-between gap-2 mb-2 text-[10px] font-bold text-neutral-400">
+                                        <span id="hud-bot-meta" class="truncate">Tactician</span>
+                                        <span id="hud-ladder-progress" class="text-yellow-400 font-mono shrink-0">0/126 Defeated</span>
+                                    </div>
+                                    <div class="grid grid-cols-2 gap-1.5">
+                                        <button type="button" id="btn-open-bot-ladder" onclick="app.openBotSelector('ladder')" class="px-2.5 py-1.5 rounded-lg bg-yellow-500 hover:bg-yellow-400 text-neutral-950 font-black text-[10px] uppercase tracking-wider transition-colors flex items-center justify-center gap-1">
+                                            <i data-lucide="trophy" class="w-3 h-3"></i> 126 Bots
+                                        </button>
+                                        <button type="button" id="btn-open-custom-cpu" onclick="app.openBotSelector('custom')" class="px-2.5 py-1.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-white border border-neutral-600 font-black text-[10px] uppercase tracking-wider transition-colors flex items-center justify-center gap-1">
+                                            <i data-lucide="sliders-horizontal" class="w-3 h-3 text-yellow-400"></i> Custom CPU
+                                        </button>
+                                    </div>
+                                </div>
                             </div>
                         </div>
                         <div id="swipe-hint" class="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 glass-panel px-6 py-3 rounded-full text-sm font-bold pointer-events-none opacity-90 flex items-center transition-opacity duration-700 bg-neutral-900/80 backdrop-blur-md text-white border border-neutral-700"><i data-lucide="move-3d" class="w-4 h-4 mr-2 text-yellow-500"></i> Swipe to look around • Tap to play</div>
@@ -1674,9 +2539,9 @@
                                 <i id="music-visualizer" data-lucide="waves" class="w-4 h-4 ml-3 text-neutral-600 shrink-0 transition-colors"></i>
                             </div>
                             <div class="flex justify-between items-end w-full">
-                                <div class="flex gap-3 pointer-events-auto">
-                                    <button onclick="app.resetGameAR()" class="glass-panel hover:bg-white/10 text-white w-12 h-12 sm:w-14 sm:h-14 rounded-full flex items-center justify-center border border-neutral-700 bg-neutral-900/80 backdrop-blur-md hover:border-white/30"><i data-lucide="refresh-cw" class="w-5 h-5 sm:w-6 sm:h-6"></i></button>
-                                    <button onclick="app.undoMoveAR()" class="glass-panel hover:bg-white/10 text-white w-12 h-12 sm:w-14 sm:h-14 rounded-full flex items-center justify-center border border-neutral-700 bg-neutral-900/80 backdrop-blur-md hover:border-white/30"><i data-lucide="undo-2" class="w-5 h-5 sm:w-6 sm:h-6"></i></button>
+                                <div class="flex items-center gap-2.5 sm:gap-3 pointer-events-auto">
+                                    <button onclick="app.resetGameAR()" title="Reset Board" class="glass-panel hover:bg-white/10 text-white w-12 h-12 sm:w-14 sm:h-14 rounded-full flex items-center justify-center border border-neutral-700 bg-neutral-900/80 backdrop-blur-md hover:border-white/30"><i data-lucide="refresh-cw" class="w-5 h-5 sm:w-6 sm:h-6"></i></button>
+                                    <button onclick="app.undoMoveAR()" title="Undo Move" class="glass-panel hover:bg-white/10 text-white w-12 h-12 sm:w-14 sm:h-14 rounded-full flex items-center justify-center border border-neutral-700 bg-neutral-900/80 backdrop-blur-md hover:border-white/30"><i data-lucide="undo-2" class="w-5 h-5 sm:w-6 sm:h-6"></i></button>
                                 </div>
                                 <div id="ar-game-status" class="pointer-events-auto glass-panel px-4 sm:px-6 py-2.5 sm:py-3.5 rounded-full font-black text-xs sm:text-sm uppercase tracking-wider border-l-4 border-l-yellow-500 flex items-center shadow-2xl bg-neutral-900/90 backdrop-blur-md text-white"><span class="w-2 sm:w-2.5 h-2 sm:h-2.5 rounded-full bg-yellow-500 mr-2 sm:mr-3 shadow-[0_0_10px_rgba(234,179,8,0.8)] animate-pulse"></span> White's Turn</div>
                             </div>
@@ -1692,6 +2557,7 @@
             const btnLeave = getEl('btn-leave-match');
             const btnChat = getEl('btn-arena-chat');
             const btnQuick = getEl('btn-quick-chat');
+            const aiPanel = getEl('ai-difficulty-panel');
             if (state.activeGame) {
                 if (btnFind) btnFind.classList.add('hidden');
                 if (btnBot) btnBot.classList.add('hidden');
@@ -1701,13 +2567,16 @@
                 }
                 if (btnChat) btnChat.classList.toggle('hidden', !!state.activeGame.isBot);
                 if (btnQuick) btnQuick.classList.toggle('hidden', !!state.activeGame.isBot);
+                if (aiPanel) aiPanel.classList.toggle('hidden', !state.activeGame.isBot);
             } else {
                 if (btnFind) { btnFind.classList.remove('hidden'); btnFind.innerHTML = 'Find Match'; btnFind.disabled = false; }
                 if (btnBot) btnBot.classList.remove('hidden');
                 if (btnLeave) btnLeave.classList.add('hidden');
                 if (btnChat) btnChat.classList.add('hidden');
                 if (btnQuick) btnQuick.classList.add('hidden');
+                if (aiPanel) aiPanel.classList.remove('hidden');
             }
+            if (app.bot && app.bot.syncPresetUI) app.bot.syncPresetUI();
         };
 
         app.triggerPromotionShockwaveAR = () => {
@@ -2006,6 +2875,27 @@
                 }
                 const isVictory = Boolean(resolvedWinner && (!state.activeGame || resolvedWinner === state.activeGame.myColor));
                 const isDefeat = Boolean(resolvedWinner && state.activeGame && resolvedWinner !== state.activeGame.myColor);
+                state.lastGameOutcome = isVictory ? 'win' : (isDefeat ? 'loss' : 'draw');
+                state.gameOverShown = true;
+
+                const btnNextBot = getEl('btn-next-bot');
+                const botDefeatedPill = getEl('bot-defeated-pill');
+                const botDefeatedText = getEl('bot-defeated-text');
+                if (btnNextBot) btnNextBot.classList.toggle('hidden', !(state.activeGame && state.activeGame.isBot));
+                if (botDefeatedPill) botDefeatedPill.classList.add('hidden');
+
+                // Track defeated bot progression in localStorage when player beats a bot
+                if (state.activeGame && state.activeGame.isBot && isVictory) {
+                    const activeBot = app.stockfish.getActiveBot();
+                    if (activeBot) {
+                        app.stockfish.markBotDefeated(activeBot);
+                        app.stockfish.sayBanter('checkmate_loss', activeBot);
+                        if (botDefeatedPill && botDefeatedText) {
+                            botDefeatedText.textContent = `Defeated ${activeBot.name} (${activeBot.elo}) • ${app.stockfish.getDefeatedLadderCount()}/${app.stockfish.roster.length} Ladder`;
+                            botDefeatedPill.classList.remove('hidden');
+                        }
+                    }
+                }
 
                 // Update consecutive loss streak once per finished game (guard for losing-streak Warm up vs Bot button)
                 const streakKey = state.activeGame ? state.activeGame.id : `local_${app.ar.game?.fen()}`;
@@ -2077,6 +2967,7 @@
                 };
             }
             app.stopClock();
+            app.ar.tableFlipAnim = null;
             app.stopNewOpponentQueue(true);
             app.clearRematchState();
             app.skipRankReveal();
@@ -2089,7 +2980,7 @@
                 state.searchInterval = null;
                 if (state.user) apiFetch('/matchmaking/leave', { method: 'POST' }).catch(() => {});
             }
-            if (app.bot.worker) { app.bot.worker.terminate(); app.bot.worker = null; app.bot.isThinking = false; }
+            app.bot.destroy();
 
             if (app.ar.scene) {
                 if (app.ar.scene.background && app.ar.scene.background.isTexture) {
@@ -2152,7 +3043,7 @@
             app.ar.pmremGenerator = null; app.ar.studioEnvironment = null; app.ar.shadowPlane = null;
             app.ar.game = null; app.ar.pieceMeshes = {}; app.ar.currentLegalMoves = {}; app.ar.highlightedEnemyMeshes = [];
             app.ar.capturedMeshes = []; app.ar.capturedCount = {w:0, b:0};
-            app.ar.boardGroup = null; app.ar.tableGroup = null; app.ar.highlightGroup = null; app.ar.lastMoveGroup = null; app.ar.selectedRingMesh = null; app.ar.promoShockwaveMesh = null; app.ar.promoShockwaveAnim = null; app.ar.boardResetCancel = null; app.ar.lastMove = null;
+            app.ar.boardGroup = null; app.ar.tableGroup = null; app.ar.highlightGroup = null; app.ar.lastMoveGroup = null; app.ar.selectedRingMesh = null; app.ar.promoShockwaveMesh = null; app.ar.promoShockwaveAnim = null; app.ar.tableFlipAnim = null; app.ar.boardResetCancel = null; app.ar.lastMove = null;
             app.ar.sharedMats = null; app.ar.sharedGeos = null; app.ar.sharedTextures = null; app.ar.lights = null; app.ar.rainSystem = null;
             app.ar.clockGroup = null; app.ar.hintHidden = false; app.stopClock();
         };
@@ -2860,6 +3751,7 @@
             app.ar.promoShockwaveMesh.position.set(0, 0.013, 0);
             app.ar.promoShockwaveMesh.visible = false;
             app.ar.promoShockwaveMesh.userData = { isPersistentShockwave: true };
+            app.ar.promoShockwaveMesh.raycast = () => {};
             app.ar.highlightGroup.add(app.ar.promoShockwaveMesh);
             // Slightly chamfered square tiles with a 0.0005 seam gap to prevent edge shimmering against neighbors/trim
             const squareOuter = app.ar.squareSize - 0.0005;
@@ -2883,9 +3775,11 @@
             squareGeo.center();
             for (let file = 0; file < 8; file++) {
                 for (let rank = 0; rank < 8; rank++) {
+                    const sqName = String.fromCharCode(97 + file) + (rank + 1);
                     const isWhite = (file + rank) % 2 !== 0; const square = new THREE.Mesh(squareGeo, isWhite ? app.ar.sharedMats.whiteSquare : app.ar.sharedMats.darkSquare);
                     square.receiveShadow = true; square.castShadow = false;
-                    const pos = getPositionFromSquareAR(String.fromCharCode(97 + file) + (rank + 1));
+                    square.userData = { square: sqName, isBoardSquare: true };
+                    const pos = getPositionFromSquareAR(sqName);
                     square.position.set(pos.x, 0, pos.z); app.ar.boardGroup.add(square);
                 }
             }
@@ -2929,6 +3823,7 @@
             app.ar.shadowPlane.position.y = -0.038;
             app.ar.shadowPlane.receiveShadow = true;
             app.ar.shadowPlane.visible = false;
+            app.ar.shadowPlane.raycast = () => {};
             app.ar.boardGroup.add(app.ar.shadowPlane);
             syncBoardToGameAR();
         }
@@ -3003,6 +3898,7 @@
             contactDecal.position.y = 0.004;
             contactDecal.castShadow = false;
             contactDecal.receiveShadow = false;
+            contactDecal.raycast = () => {};
             group.add(contactDecal);
 
             switch (type) {
@@ -3112,6 +4008,11 @@
 
         function syncBoardToGameAR() {
             if (!app.ar.boardGroup || !app.ar.game) return;
+            app.ar.tableFlipAnim = null;
+            if (app.ar.boardGroup) {
+                app.ar.boardGroup.rotation.set(0, 0, 0);
+                app.ar.boardGroup.position.set(0, 0, 0);
+            }
             clearHighlightsAR();
             // Clean up main board
             for (let sq in app.ar.pieceMeshes) app.ar.boardGroup.remove(app.ar.pieceMeshes[sq]);
@@ -3209,9 +4110,33 @@
             hideSwipeHint();
 
             if (intersects.length > 0) {
-                let object = intersects[0].object; while (object && !object.userData.square && !object.userData.isHighlight && object.parent) object = object.parent;
-                let clickedSquare = object.userData.square || (object.userData.isHighlight ? object.userData.targetSquare : null);
+                const resolveSquare = (hitObj) => {
+                    let node = hitObj;
+                    while (node) {
+                        if (node.userData) {
+                            if (node.userData.square) return node.userData.square;
+                            if (node.userData.isHighlight && node.userData.targetSquare) return node.userData.targetSquare;
+                        }
+                        node = node.parent;
+                    }
+                    return null;
+                };
 
+                let firstSquare = null;
+                let legalTargetSquare = null;
+                const hasSelection = Boolean(app.ar.selectedSquare);
+
+                for (let i = 0; i < intersects.length; i++) {
+                    const sq = resolveSquare(intersects[i].object);
+                    if (!sq) continue;
+                    if (!firstSquare) firstSquare = sq;
+                    if (hasSelection && app.ar.currentLegalMoves[sq] && app.ar.currentLegalMoves[sq].length > 0) {
+                        legalTargetSquare = sq;
+                        break;
+                    }
+                }
+
+                const clickedSquare = legalTargetSquare || firstSquare;
                 const candidateMoves = clickedSquare ? app.ar.currentLegalMoves[clickedSquare] : null;
                 if (candidateMoves && candidateMoves.length > 0) {
                     if (candidateMoves.length === 1) {
@@ -3221,9 +4146,13 @@
                         state.promotionPending = { moves: candidateMoves, color: app.ar.game.turn() };
                         renderModals();
                     }
+                } else if (clickedSquare) {
+                    const piece = app.ar.game.get(clickedSquare);
+                    if (piece && piece.color === app.ar.game.turn()) showLegalMovesAR(clickedSquare);
+                    else clearHighlightsAR();
+                } else {
+                    clearHighlightsAR();
                 }
-                else if (object.userData.square) { const piece = app.ar.game.get(object.userData.square); if (piece && piece.color === app.ar.game.turn()) showLegalMovesAR(object.userData.square); else clearHighlightsAR(); }
-                else clearHighlightsAR();
             } else clearHighlightsAR();
         }
 
@@ -3503,6 +4432,9 @@
         app.resetGameAR = (skipToast = false) => {
             if (state.activeGame && !state.activeGame.isBot && !skipToast) return app.showToast("Cannot reset during an online match.");
             state.savedLocalGame = null;
+            state.lastGameOutcome = null;
+            state.gameOverShown = false;
+            app.ar.tableFlipAnim = null;
             app.hideGameOverBanner();
             app.ar.game.reset();
             app.resetClock();
@@ -3510,11 +4442,73 @@
             updateLastMoveHighlightsAR(null, null);
             syncBoardToGameAR();
             app.updateGameStatusAR();
-            app.bot.isThinking = false;
+            app.bot.newGame();
         };
 
-        app.playBot = () => {
-            app.resetGameAR(true); state.activeGame = { id: 'bot_match', myColor: 'w', isBot: true }; app.setupBoardForColor('w'); app.syncArenaControls(); app.showToast("Playing against AI (Level: Medium)", false);
+        app.playBot = (botId = null) => {
+            if (botId) app.stockfish.selectBot(botId, true);
+            const bot = app.stockfish.getActiveBot();
+            app.resetGameAR(true);
+            state.activeGame = { id: 'bot_match', myColor: 'w', isBot: true, botId: bot.id };
+            app.stockfish.init();
+            app.stockfish.newGame();
+            app.setupBoardForColor('w');
+            app.syncArenaControls();
+            app.showToast(`Challenging ${bot.name} (${bot.elo} ELO • ${bot.archetype})`, false);
+            setTimeout(() => app.stockfish.sayBanter('opening', bot), 350);
+        };
+
+        app.openBotSelector = (tab = 'ladder') => {
+            state.botModalOpen = true;
+            state.botModalTab = tab === 'custom' ? 'custom' : 'ladder';
+            renderModals();
+        };
+
+        app.closeBotSelector = () => {
+            state.botModalOpen = false;
+            renderModals();
+        };
+
+        app.setBotModalTab = (tab) => {
+            state.botModalTab = tab === 'custom' ? 'custom' : 'ladder';
+            renderModals();
+        };
+
+        app.updateBotFilter = (field, value) => {
+            state.botFilters[field] = value;
+            renderModals();
+        };
+
+        app.challengeBotById = (botId) => {
+            state.botModalOpen = false;
+            renderModals();
+            app.playBot(botId);
+        };
+
+        app.updateCustomBotDraft = (field, value) => {
+            if (field === 'elo' || field === 'aggression' || field === 'chaosRate') {
+                state.customBotDraft[field] = Number(value);
+                renderModals();
+            } else if (field === 'name') {
+                state.customBotDraft.name = value;
+                const prev = getEl('custom-bot-preview-name');
+                if (prev) prev.textContent = value.trim() || 'Custom CPU';
+            } else {
+                state.customBotDraft[field] = value;
+                renderModals();
+            }
+        };
+
+        app.handleSaveCustomBot = (playImmediately = false) => {
+            const created = app.stockfish.saveCustomBot(state.customBotDraft);
+            app.showToast(`Saved custom CPU "${created.name}" (${created.elo} ELO)!`, false);
+            if (playImmediately) {
+                state.botModalOpen = false;
+                renderModals();
+                app.playBot(created.id);
+            } else {
+                renderModals();
+            }
         };
 
         app.cancelMatchmaking = (silent = false) => {
@@ -3687,7 +4681,7 @@
             app.skipRankReveal();
             if (typeof app.ar.boardResetCancel === 'function') { app.ar.boardResetCancel(); app.ar.boardResetCancel = null; }
             const wasCompleted = !!(state.activeGame && state.activeGame.resultReported);
-            state.activeGame = null; state.savedLocalGame = null; state.lastRankRevealGameId = null; app.bot.isThinking = false; state.pendingGameId = null;
+            state.activeGame = null; state.savedLocalGame = null; state.lastRankRevealGameId = null; app.bot.cancelSearch(); state.pendingGameId = null;
 
             // Clean Quick Chat UI
             if (state.quickChatOpen) app.toggleQuickChat();
@@ -3730,6 +4724,7 @@
                 const pad = new THREE.Mesh(padGeo, padMat);
                 pad.rotation.x = -Math.PI / 2;
                 pad.position.set(pos.x, 0.0084, pos.z);
+                pad.raycast = () => {};
                 app.ar.lastMoveGroup.add(pad);
 
                 // Subtle glowing emissive ring accenting the last-move square
@@ -3748,6 +4743,7 @@
                 const ring = new THREE.Mesh(ringGeo, ringMat);
                 ring.rotation.x = -Math.PI / 2;
                 ring.position.set(pos.x, 0.0089, pos.z);
+                ring.raycast = () => {};
                 app.ar.lastMoveGroup.add(ring);
             });
         }
@@ -3765,6 +4761,7 @@
             const selHalo = new THREE.Mesh(selHaloGeo, selHaloMat);
             selHalo.rotation.x = -Math.PI / 2;
             selHalo.position.set(selPos.x, 0.0092, selPos.z);
+            selHalo.raycast = () => {};
             app.ar.highlightGroup.add(selHalo);
 
             const selRingGeo = new THREE.TorusGeometry(app.ar.squareSize * 0.38, app.ar.squareSize * 0.022, 12, 40);
@@ -3780,6 +4777,7 @@
             const selRing = new THREE.Mesh(selRingGeo, selRingMat);
             selRing.rotation.x = Math.PI / 2;
             selRing.position.set(selPos.x, 0.0115, selPos.z);
+            selRing.raycast = () => {};
             app.ar.highlightGroup.add(selRing);
             app.ar.selectedRingMesh = selRing;
 
@@ -3804,7 +4802,7 @@
                     const pad = new THREE.Mesh(padGeo, padMat);
                     pad.rotation.x = -Math.PI / 2;
                     pad.position.set(pos.x, 0.0095, pos.z);
-                    pad.userData = { isHighlight: true, targetSquare };
+                    pad.userData = { isHighlight: true, square: targetSquare, targetSquare };
                     app.ar.highlightGroup.add(pad);
 
                     const ringGeo = new THREE.RingGeometry(app.ar.squareSize * 0.43, app.ar.squareSize * 0.49, 36);
@@ -3814,7 +4812,7 @@
                     const ring = new THREE.Mesh(ringGeo, ringMat);
                     ring.rotation.x = -Math.PI / 2;
                     ring.position.set(pos.x, 0.011, pos.z);
-                    ring.userData = { isHighlight: true, targetSquare };
+                    ring.userData = { isHighlight: true, square: targetSquare, targetSquare };
                     app.ar.highlightGroup.add(ring);
 
                     // Apply a subtle red emissive tint to the capturable enemy 3D piece (cloned material so other pieces are unaffected)
@@ -3839,7 +4837,7 @@
                     const highlightMat = new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.72 });
                     const highlight = new THREE.Mesh(highlightGeo, highlightMat);
                     highlight.position.set(pos.x, 0.0105, pos.z);
-                    highlight.userData = { isHighlight: true, targetSquare };
+                    highlight.userData = { isHighlight: true, square: targetSquare, targetSquare };
                     app.ar.highlightGroup.add(highlight);
                 }
             });
@@ -3933,6 +4931,11 @@
                 }
             }
 
+            // Table Flip physics step (single shared render loop, 60fps)
+            if (app.ar.tableFlipAnim) {
+                app.updateTableFlipAR();
+            }
+
             app.tickClock(); // Decrement active timer dynamically
 
             if (app.ar.rainSystem && app.ar.rainSystem.visible) {
@@ -3959,6 +4962,115 @@
         }
 
         // ==========================================
+        // TABLE FLIP PHYSICS (3D PIECE SCATTER)
+        // ==========================================
+        app.triggerTableFlip = () => {
+            if (!app.ar.boardGroup) return;
+            if (app.ar.tableFlipAnim && app.ar.tableFlipAnim.active) return;
+
+            clearHighlightsAR();
+            updateLastMoveHighlightsAR(null, null);
+            if (app.audio && app.audio.playTableFlip) app.audio.playTableFlip();
+
+            const allPieces = [
+                ...Object.values(app.ar.pieceMeshes || {}),
+                ...(app.ar.capturedMeshes || [])
+            ].filter(Boolean);
+
+            const particles = allPieces.map(mesh => {
+                const dirX = mesh.position.x + (Math.random() - 0.5) * 0.12;
+                const dirZ = mesh.position.z + (Math.random() - 0.5) * 0.12;
+                const radialLen = Math.hypot(dirX, dirZ) || 0.1;
+                const outward = 0.55 + Math.random() * 0.95;
+                return {
+                    mesh,
+                    vx: (dirX / radialLen) * outward + (Math.random() - 0.5) * 0.4,
+                    vy: 1.05 + Math.random() * 1.15,
+                    vz: (dirZ / radialLen) * outward + (Math.random() - 0.5) * 0.4,
+                    rx: (Math.random() - 0.5) * 14,
+                    ry: (Math.random() - 0.5) * 10,
+                    rz: (Math.random() - 0.5) * 14,
+                    bounces: 0,
+                    settled: false
+                };
+            });
+
+            app.ar.tableFlipAnim = {
+                active: true,
+                startTime: performance.now(),
+                lastTime: performance.now(),
+                particles
+            };
+
+            app.hideGameOverBanner();
+            app.showToast("TABLE FLIPPED!", false);
+            if (state.activeGame && state.activeGame.isBot) {
+                app.stockfish.sayBanter('table_flip');
+            }
+        };
+
+        app.updateTableFlipAR = () => {
+            const anim = app.ar.tableFlipAnim;
+            if (!anim || !anim.active || !app.ar.boardGroup) return;
+
+            const now = performance.now();
+            const dt = Math.min(0.05, Math.max(0.001, (now - anim.lastTime) / 1000));
+            anim.lastTime = now;
+            const elapsed = (now - anim.startTime) / 1000;
+
+            // Brief table impact tilt & damped recoil over first 0.45s
+            if (elapsed < 0.45) {
+                const k = 1 - elapsed / 0.45;
+                app.ar.boardGroup.rotation.x = Math.sin(elapsed * 26) * 0.055 * k;
+                app.ar.boardGroup.rotation.z = Math.cos(elapsed * 21) * 0.04 * k;
+                app.ar.boardGroup.position.y = Math.max(0, Math.sin(elapsed * 18) * 0.025 * k);
+            } else {
+                app.ar.boardGroup.rotation.set(0, 0, 0);
+                app.ar.boardGroup.position.y = 0;
+            }
+
+            const gravity = -5.6;
+            const floorY = 0.015;
+            let anyMoving = false;
+
+            for (let i = 0; i < anim.particles.length; i++) {
+                const p = anim.particles[i];
+                if (p.settled) continue;
+                anyMoving = true;
+                p.vy += gravity * dt;
+                p.mesh.position.x += p.vx * dt;
+                p.mesh.position.y += p.vy * dt;
+                p.mesh.position.z += p.vz * dt;
+                p.mesh.rotation.x += p.rx * dt;
+                p.mesh.rotation.y += p.ry * dt;
+                p.mesh.rotation.z += p.rz * dt;
+
+                if (p.mesh.position.y <= floorY && p.vy < 0) {
+                    p.mesh.position.y = floorY;
+                    p.vy = -p.vy * 0.34;
+                    p.vx *= 0.65;
+                    p.vz *= 0.65;
+                    p.rx *= 0.55;
+                    p.ry *= 0.55;
+                    p.rz *= 0.55;
+                    p.bounces++;
+                    if (p.bounces >= 3 || Math.abs(p.vy) < 0.14) {
+                        p.settled = true;
+                        p.vx = p.vy = p.vz = 0;
+                    }
+                }
+            }
+
+            requestShadowUpdate();
+            if (!anyMoving || elapsed > 3.2) {
+                app.ar.boardGroup.rotation.set(0, 0, 0);
+                app.ar.boardGroup.position.y = 0;
+                anim.active = false;
+                app.ar.tableFlipAnim = null;
+            }
+        };
+
+        // ==========================================
         // CALL & MODAL RENDERERS
         // ==========================================
         function renderModals() {
@@ -3973,10 +5085,236 @@
             if (state.promotionPending) html += templatePromotionModal();
             if (state.locationConsentOpen) html += templateLocationConsentModal();
             if (state.reportModal) html += templateReportModal();
+            if (state.botModalOpen) html += templateBotSelectorModal();
             getEl('modals-container').innerHTML = html;
             if (state.activeChat) { const chatBox = getEl('chat-scroll-box'); if (chatBox) chatBox.scrollTop = chatBox.scrollHeight; }
             if (activeId) { const el = getEl(activeId); if (el) { el.focus(); if (selectionStart !== null && selectionEnd !== null) { try { el.setSelectionRange(selectionStart, selectionEnd); } catch(e) {} } } }
             renderIcons();
+        }
+
+        function templateBotSelectorModal() {
+            const tab = state.botModalTab || 'ladder';
+            const defeatedCount = app.stockfish.getDefeatedLadderCount();
+            const totalCount = app.stockfish.roster.length;
+            const progressPct = Math.round((defeatedCount / Math.max(1, totalCount)) * 100);
+            const activeBotId = app.stockfish.activeBotId;
+
+            let bodyHtml = '';
+            if (tab === 'ladder') {
+                const f = state.botFilters;
+                const q = (f.search || '').trim().toLowerCase();
+                const filtered = app.stockfish.roster.filter(b => {
+                    if (f.tier !== 'all' && b.tier !== f.tier) return false;
+                    if (f.archetype !== 'all' && b.archetype !== f.archetype) return false;
+                    if (f.undefeatedOnly && app.stockfish.defeatedIds.has(b.id)) return false;
+                    if (q && !(b.name.toLowerCase().includes(q) || b.archetype.toLowerCase().includes(q) || String(b.elo).includes(q) || b.tierLabel.toLowerCase().includes(q))) return false;
+                    return true;
+                });
+
+                const tierPills = [
+                    `<button type="button" onclick="app.updateBotFilter('tier','all')" class="px-3 py-1.5 rounded-lg text-[11px] font-black uppercase tracking-wider border transition-colors shrink-0 ${f.tier === 'all' ? 'bg-yellow-500 text-neutral-950 border-yellow-400' : 'bg-neutral-950 text-neutral-300 border-neutral-800 hover:border-neutral-600'}">All (${totalCount})</button>`,
+                    ...BOT_TIERS.map(t => {
+                        const tp = app.stockfish.getTierProgress(t.id);
+                        const active = f.tier === t.id;
+                        return `<button type="button" onclick="app.updateBotFilter('tier','${t.id}')" class="px-3 py-1.5 rounded-lg text-[11px] font-black uppercase tracking-wider border transition-colors shrink-0 ${active ? 'bg-yellow-500 text-neutral-950 border-yellow-400' : 'bg-neutral-950 text-neutral-300 border-neutral-800 hover:border-neutral-600'}">${t.label} <span class="opacity-75 font-mono">${t.range}</span> <span class="ml-1 text-[10px] ${active ? 'text-neutral-900' : 'text-emerald-400'}">${tp.done}/${tp.total}</span></button>`;
+                    })
+                ].join('');
+
+                const cardsHtml = filtered.length === 0
+                    ? `<div class="col-span-full py-12 text-center text-neutral-500 font-bold text-sm">No bots match those filters.</div>`
+                    : filtered.map(b => {
+                        const beaten = app.stockfish.defeatedIds.has(b.id);
+                        const isSelected = b.id === activeBotId;
+                        const speedLabel = b.speed === 'bullet' ? 'Bullet 150ms' : (b.speed === 'classical' ? 'Thinker' : 'Blitz');
+                        return `
+                            <div class="bg-neutral-950/90 border ${isSelected ? 'border-yellow-500 shadow-[0_0_18px_rgba(234,179,8,0.2)]' : (beaten ? 'border-emerald-500/40' : 'border-neutral-800')} rounded-2xl p-3.5 flex flex-col justify-between gap-2.5 hover:border-neutral-600 transition-all">
+                                <div class="flex items-start justify-between gap-2">
+                                    <div class="flex items-center gap-2.5 min-w-0">
+                                        <div class="w-10 h-10 rounded-xl border ${b.pill} flex items-center justify-center shrink-0">
+                                            <i data-lucide="${app.escapeAttr(b.icon)}" class="w-5 h-5 ${b.color}"></i>
+                                        </div>
+                                        <div class="min-w-0">
+                                            <div class="flex items-center gap-1.5">
+                                                <span class="font-black text-sm text-white truncate">${app.clean(b.name)}</span>
+                                                ${beaten ? `<span title="Defeated" class="inline-flex items-center justify-center w-4 h-4 rounded-full bg-emerald-500 text-neutral-950 shrink-0"><i data-lucide="check" class="w-3 h-3"></i></span>` : ''}
+                                            </div>
+                                            <div class="text-[11px] font-mono font-black text-yellow-400">${b.elo} ELO <span class="text-neutral-500 font-sans font-bold">• ${b.tierLabel}</span></div>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div class="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+                                    <span class="px-2 py-0.5 rounded-md border ${b.pill}">${app.clean(b.archetype)}</span>
+                                    <span class="px-2 py-0.5 rounded-md bg-neutral-900 border border-neutral-800 text-neutral-400">${speedLabel}</span>
+                                </div>
+                                <button type="button" onclick="app.challengeBotById('${app.escapeAttr(b.id)}')" class="w-full py-2 rounded-xl font-black text-xs uppercase tracking-wider transition-colors ${isSelected ? 'bg-yellow-500 hover:bg-yellow-400 text-neutral-950' : 'bg-neutral-800 hover:bg-yellow-500 text-white hover:text-neutral-950'}">
+                                    ${beaten ? 'Rematch Bot' : 'Challenge'}
+                                </button>
+                            </div>
+                        `;
+                    }).join('');
+
+                bodyHtml = `
+                    <div class="space-y-3">
+                        <div class="flex gap-1.5 overflow-x-auto pb-1 scrollbar-hide">${tierPills}</div>
+                        <div class="flex flex-col sm:flex-row gap-2">
+                            <input id="bot-search-input" type="text" value="${app.escapeAttr(f.search)}" oninput="app.updateBotFilter('search', this.value)" placeholder="Search 126 bots by name, ELO, or style..." class="flex-1 bg-neutral-950 border border-neutral-700 rounded-xl px-3.5 py-2 text-xs font-bold text-white outline-none focus:border-yellow-500">
+                            <select onchange="app.updateBotFilter('archetype', this.value)" class="bg-neutral-950 border border-neutral-700 rounded-xl px-3 py-2 text-xs font-bold text-white outline-none focus:border-yellow-500">
+                                <option value="all" ${f.archetype === 'all' ? 'selected' : ''}>All Playstyles</option>
+                                ${ARCHETYPE_LIST.map(a => `<option value="${app.escapeAttr(a)}" ${f.archetype === a ? 'selected' : ''}>${app.clean(a)}</option>`).join('')}
+                            </select>
+                            <button type="button" onclick="app.updateBotFilter('undefeatedOnly', ${!f.undefeatedOnly})" class="px-3 py-2 rounded-xl text-xs font-black uppercase tracking-wider border transition-colors shrink-0 ${f.undefeatedOnly ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300' : 'bg-neutral-950 border-neutral-700 text-neutral-400 hover:text-white'}">Undefeated</button>
+                        </div>
+                        <div class="text-[11px] font-bold text-neutral-500 flex justify-between px-0.5">
+                            <span>Showing ${filtered.length} of ${totalCount} bots</span>
+                            <span>Real Stockfish 19 MultiPV Playstyles</span>
+                        </div>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-[46vh] overflow-y-auto pr-1">${cardsHtml}</div>
+                    </div>
+                `;
+            } else {
+                const d = state.customBotDraft;
+                const derivedArch = inferArchetypeFromSliders(d.aggression, d.chaosRate, d.speed);
+                const derivedTier = inferTierFromElo(d.elo);
+                const archMeta = BOT_ARCHETYPES[derivedArch] || BOT_ARCHETYPES['Tactician'];
+                const aggLabel = d.aggression <= 25 ? 'Ultra-Defensive' : (d.aggression <= 45 ? 'Positional' : (d.aggression <= 65 ? 'Balanced' : (d.aggression <= 85 ? 'Aggressive' : 'All-Out Attack')));
+                const chaosLabel = d.chaosRate === 0 ? 'Pure Engine' : (d.chaosRate <= 12 ? 'Human-Like' : (d.chaosRate <= 25 ? 'Wild' : 'Reckless'));
+                const badgeIcons = ['flame', 'cpu', 'shield', 'zap', 'crown', 'swords', 'compass', 'sparkles'];
+
+                const savedCards = app.stockfish.customBots.length === 0
+                    ? `<div class="text-xs text-neutral-500 font-bold text-center py-4 bg-neutral-950/60 rounded-xl border border-neutral-800">No saved Custom CPUs yet. Build one above!</div>`
+                    : `<div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">${app.stockfish.customBots.map(cb => {
+                        const beaten = app.stockfish.defeatedIds.has(cb.id);
+                        return `
+                            <div class="bg-neutral-950 border border-neutral-800 rounded-xl p-3 flex items-center justify-between gap-2">
+                                <div class="flex items-center gap-2.5 min-w-0">
+                                    <div class="w-9 h-9 rounded-lg border ${cb.pill} flex items-center justify-center shrink-0">
+                                        <i data-lucide="${app.escapeAttr(cb.icon)}" class="w-4 h-4 ${cb.color}"></i>
+                                    </div>
+                                    <div class="min-w-0">
+                                        <div class="font-black text-xs text-white truncate flex items-center gap-1">${app.clean(cb.name)} ${beaten ? '<span class="text-emerald-400">✓</span>' : ''}</div>
+                                        <div class="text-[10px] font-mono text-yellow-400">${cb.elo} ELO • ${app.clean(cb.archetype)} • ${cb.chaosRate}% Chaos</div>
+                                    </div>
+                                </div>
+                                <div class="flex items-center gap-1.5 shrink-0">
+                                    <button type="button" onclick="app.challengeBotById('${app.escapeAttr(cb.id)}')" class="px-3 py-1.5 rounded-lg bg-yellow-500 hover:bg-yellow-400 text-neutral-950 font-black text-[10px] uppercase">Play</button>
+                                    <button type="button" onclick="app.stockfish.deleteCustomBot('${app.escapeAttr(cb.id)}')" class="p-1.5 rounded-lg bg-neutral-900 hover:bg-red-600/80 text-neutral-400 hover:text-white border border-neutral-800" title="Delete custom bot"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+                                </div>
+                            </div>
+                        `;
+                    }).join('')}</div>`;
+
+                bodyHtml = `
+                    <div class="space-y-4 max-h-[58vh] overflow-y-auto pr-1">
+                        <!-- Live Preview Card -->
+                        <div class="bg-neutral-950 border border-yellow-500/40 rounded-2xl p-4 flex items-center justify-between gap-3">
+                            <div class="flex items-center gap-3 min-w-0">
+                                <div class="w-12 h-12 rounded-xl border ${archMeta.pill} flex items-center justify-center shrink-0">
+                                    <i data-lucide="${app.escapeAttr(d.icon)}" class="w-6 h-6 ${archMeta.color}"></i>
+                                </div>
+                                <div class="min-w-0">
+                                    <div id="custom-bot-preview-name" class="font-black text-base text-white truncate">${app.clean(d.name || 'Custom CPU')}</div>
+                                    <div class="text-xs font-mono font-black text-yellow-400">${d.elo} ELO <span class="text-neutral-400 font-sans">• ${derivedTier.label} • ${derivedArch}</span></div>
+                                </div>
+                            </div>
+                            <span class="px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider border ${archMeta.pill} shrink-0">${aggLabel}</span>
+                        </div>
+
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div>
+                                <label for="custom-bot-name" class="block text-[11px] font-black uppercase tracking-wider text-neutral-400 mb-1.5">Bot Name</label>
+                                <input id="custom-bot-name" type="text" maxlength="26" value="${app.escapeAttr(d.name)}" oninput="app.updateCustomBotDraft('name', this.value)" placeholder="e.g. Chaos Knight" class="w-full bg-neutral-950 border border-neutral-700 rounded-xl px-3.5 py-2.5 text-sm font-bold text-white outline-none focus:border-yellow-500">
+                            </div>
+                            <div>
+                                <span class="block text-[11px] font-black uppercase tracking-wider text-neutral-400 mb-1.5">Avatar Badge</span>
+                                <div class="grid grid-cols-8 gap-1">
+                                    ${badgeIcons.map(ic => `<button type="button" onclick="app.updateCustomBotDraft('icon','${ic}')" class="h-10 rounded-lg border flex items-center justify-center transition-colors ${d.icon === ic ? 'bg-yellow-500 text-neutral-950 border-yellow-400' : 'bg-neutral-950 text-neutral-300 border-neutral-800 hover:border-neutral-600'}"><i data-lucide="${ic}" class="w-4 h-4"></i></button>`).join('')}
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="space-y-3 bg-neutral-950/70 border border-neutral-800 rounded-2xl p-4">
+                            <div>
+                                <div class="flex justify-between text-xs font-bold mb-1">
+                                    <label for="custom-bot-elo" class="text-neutral-300 uppercase tracking-wider">Target ELO</label>
+                                    <span class="font-mono font-black text-yellow-400">${d.elo} ELO (${derivedTier.label})</span>
+                                </div>
+                                <input id="custom-bot-elo" type="range" min="200" max="2800" step="25" value="${d.elo}" oninput="app.updateCustomBotDraft('elo', this.value)" class="w-full accent-yellow-500">
+                                <div class="flex justify-between text-[10px] text-neutral-500 font-mono"><span>200</span><span>1500</span><span>2800</span></div>
+                            </div>
+
+                            <div>
+                                <div class="flex justify-between text-xs font-bold mb-1">
+                                    <label for="custom-bot-agg" class="text-neutral-300 uppercase tracking-wider">Playstyle / Aggression</label>
+                                    <span class="font-mono font-black text-orange-400">${d.aggression}% • ${aggLabel}</span>
+                                </div>
+                                <input id="custom-bot-agg" type="range" min="0" max="100" step="5" value="${d.aggression}" oninput="app.updateCustomBotDraft('aggression', this.value)" class="w-full accent-orange-500">
+                                <div class="flex justify-between text-[10px] text-neutral-500"><span>Ultra-Defensive</span><span>Balanced</span><span>All-Out Attack</span></div>
+                            </div>
+
+                            <div>
+                                <div class="flex justify-between text-xs font-bold mb-1">
+                                    <label for="custom-bot-chaos" class="text-neutral-300 uppercase tracking-wider">Blunder / Chaos Rate</label>
+                                    <span class="font-mono font-black text-fuchsia-400">${d.chaosRate}% • ${chaosLabel}</span>
+                                </div>
+                                <input id="custom-bot-chaos" type="range" min="0" max="40" step="2" value="${d.chaosRate}" oninput="app.updateCustomBotDraft('chaosRate', this.value)" class="w-full accent-fuchsia-500">
+                                <div class="flex justify-between text-[10px] text-neutral-500"><span>0% Pure Engine</span><span>20% Wild</span><span>40% Reckless</span></div>
+                            </div>
+
+                            <div>
+                                <span class="block text-xs font-bold text-neutral-300 uppercase tracking-wider mb-1.5">Thinking Speed</span>
+                                <div class="grid grid-cols-3 gap-2">
+                                    ${[
+                                        { id: 'bullet', label: 'Bullet Instant', sub: '~150ms' },
+                                        { id: 'blitz', label: 'Blitz Pace', sub: '~400ms' },
+                                        { id: 'classical', label: 'Classical Thinker', sub: '~900ms' }
+                                    ].map(sp => `<button type="button" onclick="app.updateCustomBotDraft('speed','${sp.id}')" class="py-2 px-2 rounded-xl border text-center transition-colors ${d.speed === sp.id ? 'bg-yellow-500 text-neutral-950 border-yellow-400' : 'bg-neutral-900 text-neutral-300 border-neutral-700 hover:border-neutral-500'}"><div class="text-xs font-black">${sp.label}</div><div class="text-[10px] opacity-80 font-mono">${sp.sub}</div></button>`).join('')}
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="grid grid-cols-2 gap-2.5">
+                            <button type="button" id="btn-save-custom-bot" onclick="app.handleSaveCustomBot(false)" class="py-3 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-white border border-neutral-600 font-black text-xs uppercase tracking-wider">Save Custom Bot</button>
+                            <button type="button" id="btn-play-custom-bot" onclick="app.handleSaveCustomBot(true)" class="py-3 rounded-xl bg-yellow-500 hover:bg-yellow-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-[0_0_15px_rgba(234,179,8,0.35)]">Save & Challenge Now</button>
+                        </div>
+
+                        <div>
+                            <h4 class="text-xs font-black uppercase tracking-wider text-neutral-400 mb-2">Saved Custom CPUs (${app.stockfish.customBots.length})</h4>
+                            ${savedCards}
+                        </div>
+                    </div>
+                `;
+            }
+
+            return `
+                <div id="bot-selector-modal" class="fixed inset-0 z-[85] flex items-center justify-center p-3 sm:p-5 bg-neutral-950/90 backdrop-blur-md pointer-events-auto" role="dialog" aria-modal="true" aria-labelledby="bot-modal-title">
+                    <div class="bg-neutral-900 border border-neutral-700 rounded-3xl w-full max-w-4xl p-4 sm:p-6 shadow-2xl flex flex-col max-h-[90vh]">
+                        <div class="flex items-start justify-between gap-3 mb-4">
+                            <div>
+                                <h2 id="bot-modal-title" class="text-xl sm:text-2xl font-black text-white uppercase tracking-tight flex items-center gap-2">
+                                    <i data-lucide="cpu" class="w-6 h-6 text-yellow-500"></i>
+                                    126-Bot Ladder & Custom CPU Lab
+                                </h2>
+                                <div class="mt-1.5 flex items-center gap-3">
+                                    <div class="w-40 sm:w-56 h-2 rounded-full bg-neutral-800 overflow-hidden border border-neutral-700">
+                                        <div class="h-full bg-gradient-to-r from-emerald-500 to-yellow-400" style="width: ${progressPct}%;"></div>
+                                    </div>
+                                    <span class="text-xs font-black text-emerald-400 font-mono">${defeatedCount} / ${totalCount} Bots Defeated</span>
+                                </div>
+                            </div>
+                            <button type="button" onclick="app.closeBotSelector()" aria-label="Close Bot Ladder" class="w-9 h-9 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-neutral-300 hover:text-white flex items-center justify-center border border-neutral-700">
+                                <i data-lucide="x" class="w-5 h-5"></i>
+                            </button>
+                        </div>
+
+                        <div class="flex gap-2 mb-4 bg-neutral-950 p-1 rounded-xl border border-neutral-800">
+                            <button type="button" id="tab-bot-ladder" onclick="app.setBotModalTab('ladder')" class="flex-1 py-2 rounded-lg text-xs font-black uppercase tracking-wider transition-colors ${tab === 'ladder' ? 'bg-yellow-500 text-neutral-950' : 'text-neutral-400 hover:text-white'}">Bot Ladder (${totalCount})</button>
+                            <button type="button" id="tab-custom-cpu" onclick="app.setBotModalTab('custom')" class="flex-1 py-2 rounded-lg text-xs font-black uppercase tracking-wider transition-colors ${tab === 'custom' ? 'bg-yellow-500 text-neutral-950' : 'text-neutral-400 hover:text-white'}">Custom CPU Lab (${app.stockfish.customBots.length})</button>
+                        </div>
+
+                        <div class="flex-1 min-h-0">${bodyHtml}</div>
+                    </div>
+                </div>
+            `;
         }
 
         function templateLocationConsentModal() {

@@ -11,6 +11,7 @@ import importlib.util
 import json
 import logging
 import math
+import mimetypes
 import os
 import random
 import re
@@ -68,6 +69,9 @@ logging.basicConfig(
 logger = logging.getLogger("chronochess")
 
 BASE_DIR = Path(__file__).resolve().parent
+STATIC_DIR = BASE_DIR / "static"
+mimetypes.add_type("application/wasm", ".wasm")
+mimetypes.add_type("text/javascript", ".js")
 START_TIME = time.time()
 
 # ==========================================
@@ -1218,6 +1222,34 @@ async def serve_frontend():
     if index_path.exists():
         return FileResponse(index_path, media_type="text/html")
     return JSONResponse({"status": "Chrono Chess API Active", "version": APP_VERSION})
+
+
+@app.get("/static/{file_path:path}", include_in_schema=False)
+async def serve_static_asset(file_path: str):
+    if not STATIC_DIR.exists():
+        raise HTTPException(status_code=404, detail="Static asset not found")
+    static_root = STATIC_DIR.resolve()
+    target = (static_root / file_path).resolve()
+    try:
+        target.relative_to(static_root)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Static asset not found")
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="Static asset not found")
+
+    suffix = target.suffix.lower()
+    if suffix == ".wasm":
+        media_type = "application/wasm"
+    elif suffix == ".js":
+        media_type = "text/javascript"
+    else:
+        media_type = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+
+    return FileResponse(
+        target,
+        media_type=media_type,
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 
 @app.get("/api/config")

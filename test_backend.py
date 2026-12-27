@@ -1090,3 +1090,20 @@ def test_websocket_one_tap_rematch_swaps_colors_and_enforces_expiry_and_blocks(c
             blocked_evt = ws_w.receive_json()
             assert blocked_evt["type"] == "REMATCH_DECLINE"
 
+
+def test_stockfish_static_wasm_and_js_mime_types(client):
+    js_res = client.get("/static/stockfish/stockfish-19-lite-single.js")
+    assert js_res.status_code == 200
+    assert js_res.headers["content-type"].startswith("text/javascript")
+    assert len(js_res.content) > 10_000
+
+    wasm_res = client.get("/static/stockfish/stockfish-19-lite-single.wasm")
+    assert wasm_res.status_code == 200
+    assert wasm_res.headers["content-type"].startswith("application/wasm")
+    assert wasm_res.content[:4] == b"\x00asm"
+
+    # Path traversal outside static/ is rejected
+    assert client.get("/static/../main.py").status_code == 404
+    assert client.get("/static/stockfish/does-not-exist.wasm").status_code == 404
+
+

@@ -41,6 +41,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY --from=builder /opt/venv /opt/venv
 COPY main.py index.html ./
+COPY static ./static
 
 RUN chown -R appuser:appgroup /app
 USER appuser
