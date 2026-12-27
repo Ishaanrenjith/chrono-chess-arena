@@ -11,20 +11,35 @@
     <meta name="apple-mobile-web-app-title" content="Chrono Chess">
     <link rel="apple-touch-icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiPgo8cmVjdCB3aWR0aD0iMTAyNCIgaGVpZ2h0PSIxMDI0IiBmaWxsPSIjMGEwYTBhIi8+CjxwYXRoIGQ9Ik01MTIgMjAwIEwyNTYgNTEyIEwzNDEuMzMzIDgxMC42NjcgTDY4Mi42NjcgODEwLjY2NyBMNzY4IDUxMiBaIiBmaWxsPSIjZWFiMzA4Ii8+Cjwvc3ZnPg==">
 
+    <!-- Clean Geometric Typography (Inter + System Fallback) -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+
     <!-- Tailwind CSS -->
     <script src="https://cdn.tailwindcss.com"></script>
     <script>
         tailwind.config = {
             theme: {
                 extend: {
+                    fontFamily: {
+                        sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', '"SF Pro Display"', '"Segoe UI"', 'sans-serif'],
+                    },
                     colors: {
                         neutral: {
-                            900: '#171717',
-                            950: '#0a0a0a',
+                            900: '#14171e',
+                            950: '#0b0d12',
                         },
                         yellow: {
-                            400: '#facc15',
-                            500: '#eab308',
+                            300: '#ebd17c',
+                            400: '#e2c04e',
+                            500: '#d4af37',
+                            600: '#b59224',
+                        },
+                        gold: {
+                            DEFAULT: '#d4af37',
+                            light: '#e5c55a',
+                            muted: 'rgba(212, 175, 55, 0.14)',
                         }
                     }
                 }
@@ -56,6 +71,180 @@
     </script>
 
     <style>
+        :root {
+            --studio-bg: #0e1015;
+            --studio-glass: rgba(17, 19, 24, 0.72);
+            --studio-glass-elevated: rgba(17, 19, 24, 0.84);
+            --studio-border: rgba(255, 255, 255, 0.08);
+            --studio-border-hover: rgba(255, 255, 255, 0.16);
+            --studio-gold: #d4af37;
+            --studio-gold-soft: rgba(212, 175, 55, 0.14);
+            --studio-gold-border: rgba(212, 175, 55, 0.44);
+            --ease-studio: cubic-bezier(0.22, 1, 0.36, 1);
+        }
+
+        html, body {
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif;
+            background-color: var(--studio-bg);
+            letter-spacing: -0.01em;
+        }
+
+        .tabular-nums { font-variant-numeric: tabular-nums; }
+
+        /* Unified Frosted Obsidian Glass System */
+        .studio-glass {
+            background: var(--studio-glass);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid var(--studio-border);
+            border-radius: 14px;
+            box-shadow: 0 12px 36px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+            transition: background-color 0.28s var(--ease-studio), border-color 0.28s var(--ease-studio), transform 0.28s var(--ease-studio), box-shadow 0.28s var(--ease-studio), opacity 0.28s var(--ease-studio);
+        }
+
+        .studio-nav {
+            background: rgba(17, 19, 24, 0.72);
+            backdrop-filter: blur(18px);
+            -webkit-backdrop-filter: blur(18px);
+            border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+        }
+
+        .studio-clock-pill {
+            position: relative;
+            overflow: hidden;
+            background: var(--studio-glass);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid var(--studio-border);
+            border-radius: 14px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+            transition: border-color 0.32s var(--ease-studio), box-shadow 0.32s var(--ease-studio), transform 0.32s var(--ease-studio), background-color 0.32s var(--ease-studio);
+        }
+        .studio-clock-pill.clock-is-active {
+            background: rgba(20, 22, 28, 0.84);
+            border-color: var(--studio-gold-border);
+            box-shadow: 0 12px 34px rgba(0, 0, 0, 0.42), 0 0 24px rgba(212, 175, 55, 0.16), inset 0 1px 0 rgba(212, 175, 55, 0.18);
+        }
+        .clock-active-bar {
+            position: absolute;
+            left: 12px;
+            right: 12px;
+            bottom: 0;
+            height: 2px;
+            border-radius: 999px;
+            background: linear-gradient(90deg, rgba(212, 175, 55, 0.2), #d4af37 50%, rgba(212, 175, 55, 0.2));
+            box-shadow: 0 0 12px rgba(212, 175, 55, 0.85);
+            transform: scaleX(0);
+            opacity: 0;
+            transition: transform 0.38s var(--ease-studio), opacity 0.32s var(--ease-studio);
+        }
+        .studio-clock-pill.clock-is-active .clock-active-bar {
+            transform: scaleX(1);
+            opacity: 1;
+        }
+
+        /* Sleek Icon-Driven Bottom Dock (52px height) */
+        .studio-dock {
+            height: 52px;
+            padding: 0 7px;
+            border-radius: 16px;
+            background: rgba(17, 19, 24, 0.76);
+            backdrop-filter: blur(18px);
+            -webkit-backdrop-filter: blur(18px);
+            border: 1px solid rgba(255, 255, 255, 0.09);
+            box-shadow: 0 18px 46px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            transition: transform 0.32s var(--ease-studio), box-shadow 0.32s var(--ease-studio);
+        }
+        .studio-dock-btn {
+            position: relative;
+            width: 38px;
+            height: 38px;
+            border-radius: 11px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            color: rgba(235, 238, 245, 0.74);
+            background: transparent;
+            border: 1px solid transparent;
+            transition: color 0.24s var(--ease-studio), background-color 0.24s var(--ease-studio), border-color 0.24s var(--ease-studio), transform 0.24s var(--ease-studio), box-shadow 0.24s var(--ease-studio);
+            cursor: pointer;
+            flex-shrink: 0;
+        }
+        .studio-dock-btn:hover {
+            color: #ffffff;
+            background: rgba(255, 255, 255, 0.08);
+            transform: translateY(-1px);
+        }
+        .studio-dock-btn:active {
+            transform: scale(0.93);
+        }
+        .studio-dock-btn.is-gold {
+            color: #0e1015;
+            background: linear-gradient(135deg, #e5c65d 0%, #d4af37 100%);
+            box-shadow: 0 4px 16px rgba(212, 175, 55, 0.34);
+        }
+        .studio-dock-btn.is-gold:hover {
+            color: #0e1015;
+            background: linear-gradient(135deg, #edd273 0%, #dfc04e 100%);
+            box-shadow: 0 6px 20px rgba(212, 175, 55, 0.45);
+        }
+        .studio-dock-btn.is-active {
+            color: var(--studio-gold);
+            background: var(--studio-gold-soft);
+            border-color: var(--studio-gold-border);
+        }
+
+        /* Smooth Frosted Popover Drawer */
+        .studio-drawer {
+            background: rgba(17, 19, 24, 0.84);
+            backdrop-filter: blur(20px);
+            -webkit-backdrop-filter: blur(20px);
+            border: 1px solid rgba(255, 255, 255, 0.09);
+            border-radius: 16px;
+            box-shadow: 0 24px 56px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+            opacity: 0;
+            transform: translateY(10px) scale(0.97);
+            pointer-events: none;
+            visibility: hidden;
+            transition: opacity 0.28s var(--ease-studio), transform 0.32s var(--ease-studio), visibility 0.28s var(--ease-studio);
+        }
+        .studio-drawer.is-open {
+            opacity: 1;
+            transform: translateY(0) scale(1);
+            pointer-events: auto;
+            visibility: visible;
+        }
+
+        .studio-cta-primary {
+            background: linear-gradient(135deg, #e4c55b 0%, #d4af37 100%);
+            color: #0e1015;
+            border-radius: 12px;
+            font-weight: 700;
+            box-shadow: 0 6px 20px rgba(212, 175, 55, 0.25);
+            transition: transform 0.24s var(--ease-studio), filter 0.24s var(--ease-studio), box-shadow 0.24s var(--ease-studio);
+        }
+        .studio-cta-primary:hover {
+            filter: brightness(1.06);
+            transform: translateY(-1px);
+            box-shadow: 0 8px 24px rgba(212, 175, 55, 0.35);
+        }
+        .studio-cta-secondary {
+            background: rgba(255, 255, 255, 0.05);
+            color: rgba(244, 246, 250, 0.92);
+            border: 1px solid rgba(255, 255, 255, 0.09);
+            border-radius: 12px;
+            font-weight: 600;
+            transition: background-color 0.24s var(--ease-studio), border-color 0.24s var(--ease-studio), transform 0.24s var(--ease-studio);
+        }
+        .studio-cta-secondary:hover {
+            background: rgba(255, 255, 255, 0.1);
+            border-color: rgba(255, 255, 255, 0.18);
+            transform: translateY(-1px);
+        }
+
         /* Custom dark theme for standard maps */
         .dark-map { filter: invert(90%) hue-rotate(180deg) brightness(80%) contrast(80%); border: 0; width: 100%; height: 100%; }
         .leaflet-layer, .leaflet-control-zoom-in, .leaflet-control-zoom-out, .leaflet-control-attribution { filter: invert(90%) hue-rotate(180deg) brightness(80%) contrast(80%); }
@@ -77,11 +266,11 @@
         }
         .is-raining .glass-droplets { animation: rain-drip 20s linear infinite; }
 
-        .glow-wood { box-shadow: 0 0 10px rgba(180, 83, 9, 0.4); border-color: rgba(180, 83, 9, 0.6); } .glow-stone { box-shadow: 0 0 10px rgba(168, 162, 158, 0.4); border-color: rgba(168, 162, 158, 0.6); } .glow-iron { box-shadow: 0 0 12px rgba(148, 163, 184, 0.4); border-color: rgba(148, 163, 184, 0.6); } .glow-bronze { box-shadow: 0 0 15px rgba(251, 146, 60, 0.4); border-color: rgba(251, 146, 60, 0.6); } .glow-silver { box-shadow: 0 0 15px rgba(209, 213, 219, 0.4); border-color: rgba(209, 213, 219, 0.6); } .glow-gold { box-shadow: 0 0 15px rgba(250, 204, 21, 0.5); border-color: rgba(250, 204, 21, 0.7); } .glow-platinum { box-shadow: 0 0 15px rgba(94, 234, 212, 0.5); border-color: rgba(94, 234, 212, 0.7); } .glow-diamond { box-shadow: 0 0 15px rgba(34, 211, 238, 0.6); border-color: rgba(34, 211, 238, 0.8); } .glow-master { box-shadow: 0 0 20px rgba(248, 113, 113, 0.6); border-color: rgba(248, 113, 113, 0.8); } .glow-national-master { box-shadow: 0 0 20px rgba(239, 68, 68, 0.6); border-color: rgba(239, 68, 68, 0.8); } .glow-international-master { box-shadow: 0 0 22px rgba(192, 132, 252, 0.6); border-color: rgba(192, 132, 252, 0.8); } .glow-grandmaster { box-shadow: 0 0 25px rgba(168, 85, 247, 0.7); border-color: rgba(168, 85, 247, 0.9); } .glow-super-gm { box-shadow: 0 0 25px rgba(217, 70, 239, 0.7); border-color: rgba(217, 70, 239, 0.9); } .glow-legend { box-shadow: 0 0 25px rgba(99, 102, 241, 0.7); border-color: rgba(99, 102, 241, 0.9); } .glow-champion { box-shadow: 0 0 30px rgba(244, 63, 94, 0.8); border-color: rgba(244, 63, 94, 1); } .glow-premium { box-shadow: 0 0 20px rgba(250, 204, 21, 0.6); border-color: rgba(250, 204, 21, 1); }
+        .glow-wood { box-shadow: 0 0 10px rgba(180, 83, 9, 0.4); border-color: rgba(180, 83, 9, 0.6); } .glow-stone { box-shadow: 0 0 10px rgba(168, 162, 158, 0.4); border-color: rgba(168, 162, 158, 0.6); } .glow-iron { box-shadow: 0 0 12px rgba(148, 163, 184, 0.4); border-color: rgba(148, 163, 184, 0.6); } .glow-bronze { box-shadow: 0 0 15px rgba(251, 146, 60, 0.4); border-color: rgba(251, 146, 60, 0.6); } .glow-silver { box-shadow: 0 0 15px rgba(209, 213, 219, 0.4); border-color: rgba(209, 213, 219, 0.6); } .glow-gold { box-shadow: 0 0 15px rgba(212, 175, 55, 0.5); border-color: rgba(212, 175, 55, 0.7); } .glow-platinum { box-shadow: 0 0 15px rgba(94, 234, 212, 0.5); border-color: rgba(94, 234, 212, 0.7); } .glow-diamond { box-shadow: 0 0 15px rgba(34, 211, 238, 0.6); border-color: rgba(34, 211, 238, 0.8); } .glow-master { box-shadow: 0 0 20px rgba(248, 113, 113, 0.6); border-color: rgba(248, 113, 113, 0.8); } .glow-national-master { box-shadow: 0 0 20px rgba(239, 68, 68, 0.6); border-color: rgba(239, 68, 68, 0.8); } .glow-international-master { box-shadow: 0 0 22px rgba(192, 132, 252, 0.6); border-color: rgba(192, 132, 252, 0.8); } .glow-grandmaster { box-shadow: 0 0 25px rgba(168, 85, 247, 0.7); border-color: rgba(168, 85, 247, 0.9); } .glow-super-gm { box-shadow: 0 0 25px rgba(217, 70, 239, 0.7); border-color: rgba(217, 70, 239, 0.9); } .glow-legend { box-shadow: 0 0 25px rgba(99, 102, 241, 0.7); border-color: rgba(99, 102, 241, 0.9); } .glow-champion { box-shadow: 0 0 30px rgba(244, 63, 94, 0.8); border-color: rgba(244, 63, 94, 1); } .glow-premium { box-shadow: 0 0 20px rgba(212, 175, 55, 0.55); border-color: rgba(212, 175, 55, 0.95); }
 
         .toast-msg { z-index: 1000 !important; }
         button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible {
-            outline: 2px solid #facc15;
+            outline: 2px solid #d4af37;
             outline-offset: 2px;
         }
 
@@ -115,18 +304,18 @@
             to { --rematch-angle: 0deg; }
         }
         @keyframes rematch-pulse-glow {
-            0%, 100% { box-shadow: 0 0 18px rgba(250, 204, 21, 0.45); }
-            50% { box-shadow: 0 0 34px rgba(250, 204, 21, 0.92); }
+            0%, 100% { box-shadow: 0 0 18px rgba(212, 175, 55, 0.42); }
+            50% { box-shadow: 0 0 32px rgba(212, 175, 55, 0.88); }
         }
         .rematch-ring-wrap {
             display: inline-flex;
             padding: 3px;
             border-radius: 0.9rem;
             background: transparent;
-            transition: box-shadow 0.25s ease;
+            transition: box-shadow 0.28s var(--ease-studio);
         }
         .rematch-ring-wrap.has-offer {
-            background: conic-gradient(from 0deg, #facc15 var(--rematch-angle), rgba(255, 255, 255, 0.14) 0deg);
+            background: conic-gradient(from 0deg, #d4af37 var(--rematch-angle), rgba(255, 255, 255, 0.14) 0deg);
             animation: rematch-countdown-ring 10s linear forwards, rematch-pulse-glow 1.15s ease-in-out infinite;
         }
 
@@ -252,26 +441,26 @@
     <!-- MAIN APP VIEW -->
     <div id="view-main" class="hidden flex-1 flex flex-col relative z-10 h-full min-h-0">
         <!-- Free Beta Banner (only visible when ALLOW_FREE_BETA=true) -->
-        <div id="free-beta-banner" class="hidden fixed top-20 left-0 right-0 z-30 bg-green-600/95 text-neutral-950 text-center text-[11px] font-black uppercase tracking-wider py-1 px-3 shadow-md">
+        <div id="free-beta-banner" class="hidden fixed top-14 left-0 right-0 z-30 bg-[#d4af37]/95 text-neutral-950 text-center text-[11px] font-semibold uppercase tracking-wider py-1 px-3 shadow-md">
             Free beta – all Pro features unlocked
         </div>
-        <!-- Navigation -->
-        <nav class="fixed top-0 w-full z-40 bg-neutral-900/90 backdrop-blur-xl border-b border-neutral-800 shadow-md pointer-events-auto">
-            <div class="w-full px-4 sm:px-6">
-                <div class="flex justify-between items-center h-20 gap-2 overflow-x-auto scrollbar-hide">
+        <!-- Minimalist Frosted Navigation -->
+        <nav class="fixed top-0 w-full z-40 studio-nav pointer-events-auto">
+            <div class="w-full px-3.5 sm:px-6">
+                <div class="flex justify-between items-center h-14 gap-2 overflow-x-auto scrollbar-hide">
                     <div class="flex items-center cursor-pointer group shrink-0 min-w-0 mr-2 pointer-events-auto" onclick="app.setView('arena')" title="3D Arena">
-                        <div class="relative flex items-center justify-center p-2 rounded-lg mr-2 text-yellow-500 group-hover:scale-110 transition-transform shrink-0">
-                            <i data-lucide="crown" class="h-6 w-6 sm:h-7 sm:w-7 relative z-10"></i>
+                        <div class="relative flex items-center justify-center w-8 h-8 rounded-[10px] mr-2 bg-[#d4af37]/12 border border-[#d4af37]/25 text-[#d4af37] group-hover:scale-105 transition-transform duration-300 shrink-0">
+                            <i data-lucide="crown" class="h-4 w-4 relative z-10"></i>
                         </div>
-                        <span class="font-black text-2xl sm:text-3xl text-white tracking-tight uppercase hidden lg:inline truncate min-w-0 drop-shadow-md">Chrono<span class="text-yellow-500">Chess</span></span>
+                        <span class="font-bold text-base sm:text-lg text-white tracking-tight truncate min-w-0">Chrono<span class="text-[#d4af37] font-semibold">Chess</span></span>
                     </div>
 
-                    <div class="flex items-center space-x-3 sm:space-x-4 shrink-0 ml-auto pointer-events-auto">
-                        <button onclick="app.setView('arena')" class="relative flex items-center font-bold text-neutral-400 hover:text-white transition-colors shrink-0 px-1 py-2" id="nav-arena-btn" title="3D Arena"><i data-lucide="move-3d" class="h-6 w-6 sm:h-7 sm:w-7 sm:mr-1.5 shrink-0"></i><span class="hidden sm:inline truncate text-base">Arena</span></button>
-                        <button onclick="app.setView('radar')" class="relative flex items-center font-bold text-neutral-400 hover:text-white transition-colors shrink-0 px-1 py-2" id="nav-radar-btn" title="Local Radar"><i data-lucide="radar" class="h-6 w-6 sm:h-7 sm:w-7 sm:mr-1.5 shrink-0"></i><span class="hidden sm:inline truncate text-base">Radar</span></button>
-                        <button onclick="app.openLeaderboard()" class="relative flex items-center font-bold text-neutral-400 hover:text-white transition-colors shrink-0 px-1 py-2" id="nav-leaderboard-btn" title="Leaderboard"><i data-lucide="bar-chart-2" class="h-6 w-6 sm:h-7 sm:w-7 sm:mr-1.5 shrink-0"></i><span class="hidden sm:inline truncate text-base">Ranks</span></button>
-                        <button onclick="app.setView('messages')" class="relative flex items-center font-bold text-neutral-400 hover:text-white transition-colors shrink-0 px-1 py-2" id="nav-messages-btn" title="Messages"><i data-lucide="message-square" class="h-6 w-6 sm:h-7 sm:w-7 sm:mr-1.5 shrink-0"></i><span class="hidden sm:inline truncate text-base">Inbox</span><span id="unread-badge" class="hidden absolute -top-1 -right-1 sm:-right-2 bg-red-500 text-white text-[11px] font-black px-2 py-0.5 rounded-full border-2 border-neutral-900">0</span></button>
-                        <div onclick="app.openEditor()" id="nav-avatar" class="h-10 w-10 sm:h-12 sm:w-12 rounded-full bg-yellow-500 flex items-center justify-center text-neutral-950 font-black text-lg cursor-pointer shadow-[0_0_15px_rgba(234,179,8,0.4)] hover:scale-105 transition-transform bg-cover bg-center shrink-0 ml-1 sm:ml-2 border-2 border-neutral-800 relative" title="Edit My Profile">M</div>
+                    <div class="flex items-center gap-1 sm:gap-1.5 shrink-0 ml-auto pointer-events-auto">
+                        <button onclick="app.setView('arena')" class="relative flex items-center gap-1.5 font-medium text-neutral-400 hover:text-white hover:bg-white/[0.06] rounded-[10px] transition-all duration-200 shrink-0 px-2.5 py-1.5" id="nav-arena-btn" title="3D Arena"><i data-lucide="move-3d" class="h-4 w-4 shrink-0"></i><span class="hidden sm:inline text-xs tracking-wide">Arena</span></button>
+                        <button onclick="app.setView('radar')" class="relative flex items-center gap-1.5 font-medium text-neutral-400 hover:text-white hover:bg-white/[0.06] rounded-[10px] transition-all duration-200 shrink-0 px-2.5 py-1.5" id="nav-radar-btn" title="Local Radar"><i data-lucide="radar" class="h-4 w-4 shrink-0"></i><span class="hidden sm:inline text-xs tracking-wide">Radar</span></button>
+                        <button onclick="app.openLeaderboard()" class="relative flex items-center gap-1.5 font-medium text-neutral-400 hover:text-white hover:bg-white/[0.06] rounded-[10px] transition-all duration-200 shrink-0 px-2.5 py-1.5" id="nav-leaderboard-btn" title="Leaderboard"><i data-lucide="bar-chart-2" class="h-4 w-4 shrink-0"></i><span class="hidden sm:inline text-xs tracking-wide">Ranks</span></button>
+                        <button onclick="app.setView('messages')" class="relative flex items-center gap-1.5 font-medium text-neutral-400 hover:text-white hover:bg-white/[0.06] rounded-[10px] transition-all duration-200 shrink-0 px-2.5 py-1.5" id="nav-messages-btn" title="Messages"><i data-lucide="message-square" class="h-4 w-4 shrink-0"></i><span class="hidden sm:inline text-xs tracking-wide">Inbox</span><span id="unread-badge" class="hidden absolute -top-0.5 -right-0.5 bg-[#d4af37] text-neutral-950 text-[10px] font-bold px-1.5 py-0.5 rounded-full tabular-nums">0</span></button>
+                        <div onclick="app.openEditor()" id="nav-avatar" class="h-8 w-8 sm:h-9 sm:w-9 rounded-full bg-[#d4af37] flex items-center justify-center text-neutral-950 font-bold text-xs cursor-pointer hover:scale-105 transition-transform duration-200 bg-cover bg-center shrink-0 ml-1 border border-white/15 relative" title="Edit My Profile">M</div>
                     </div>
                 </div>
             </div>
@@ -749,34 +938,25 @@
             if (bottomTimeEl) bottomTimeEl.innerText = bottomTime;
 
             if (topContainer && bottomContainer) {
-                if (topActive) {
-                    topContainer.classList.add('border-yellow-500', 'shadow-[0_0_20px_rgba(234,179,8,0.4)]', 'scale-105');
-                    topContainer.classList.remove('border-neutral-700', 'scale-100');
-                    topTimeEl.classList.add('text-yellow-500'); topTimeEl.classList.remove('text-neutral-300');
-                } else {
-                    topContainer.classList.remove('border-yellow-500', 'shadow-[0_0_20px_rgba(234,179,8,0.4)]', 'scale-105');
-                    topContainer.classList.add('border-neutral-700', 'scale-100');
-                    topTimeEl.classList.remove('text-yellow-500'); topTimeEl.classList.add('text-neutral-300');
+                topContainer.classList.toggle('clock-is-active', topActive);
+                bottomContainer.classList.toggle('clock-is-active', bottomActive);
+                if (topTimeEl) {
+                    topTimeEl.classList.toggle('text-[#d4af37]', topActive);
+                    topTimeEl.classList.toggle('text-neutral-200', !topActive);
                 }
-
-                if (bottomActive) {
-                    bottomContainer.classList.add('border-yellow-500', 'shadow-[0_0_20px_rgba(234,179,8,0.4)]', 'scale-105');
-                    bottomContainer.classList.remove('border-neutral-700', 'scale-100');
-                    bottomTimeEl.classList.add('text-yellow-500'); bottomTimeEl.classList.remove('text-white', 'text-neutral-300');
-                } else {
-                    bottomContainer.classList.remove('border-yellow-500', 'shadow-[0_0_20px_rgba(234,179,8,0.4)]', 'scale-105');
-                    bottomContainer.classList.add('border-neutral-700', 'scale-100');
-                    bottomTimeEl.classList.remove('text-yellow-500'); bottomTimeEl.classList.add('text-white');
+                if (bottomTimeEl) {
+                    bottomTimeEl.classList.toggle('text-[#d4af37]', bottomActive);
+                    bottomTimeEl.classList.toggle('text-white', !bottomActive);
                 }
             }
 
-            // Update 3D Canvas Textures
+            // Update 3D Canvas Textures (Champagne Gold active display + matte charcoal idle)
             if (app.clock.ctxW && app.clock.textureW) {
                 const ctx = app.clock.ctxW;
-                ctx.fillStyle = isWhiteTurn && app.clock.isRunning ? '#eab308' : '#333333';
+                ctx.fillStyle = isWhiteTurn && app.clock.isRunning ? '#d4af37' : '#1b1e26';
                 ctx.fillRect(0, 0, 128, 64);
-                ctx.fillStyle = isWhiteTurn && app.clock.isRunning ? '#111111' : '#aaaaaa';
-                ctx.font = 'bold 36px monospace';
+                ctx.fillStyle = isWhiteTurn && app.clock.isRunning ? '#0e1015' : '#9ca3af';
+                ctx.font = '600 34px Inter, -apple-system, sans-serif';
                 ctx.textAlign = 'center';
                 ctx.textBaseline = 'middle';
                 ctx.fillText(timeW, 64, 32);
@@ -784,10 +964,10 @@
             }
             if (app.clock.ctxB && app.clock.textureB) {
                 const ctx = app.clock.ctxB;
-                ctx.fillStyle = !isWhiteTurn && app.clock.isRunning ? '#eab308' : '#333333';
+                ctx.fillStyle = !isWhiteTurn && app.clock.isRunning ? '#d4af37' : '#1b1e26';
                 ctx.fillRect(0, 0, 128, 64);
-                ctx.fillStyle = !isWhiteTurn && app.clock.isRunning ? '#111111' : '#aaaaaa';
-                ctx.font = 'bold 36px monospace';
+                ctx.fillStyle = !isWhiteTurn && app.clock.isRunning ? '#0e1015' : '#9ca3af';
+                ctx.font = '600 34px Inter, -apple-system, sans-serif';
                 ctx.textAlign = 'center';
                 ctx.textBaseline = 'middle';
                 ctx.fillText(timeB, 64, 32);
@@ -1712,7 +1892,7 @@
 
         // --- GLOBAL 360 / AR ARENA STATE ---
         app.ar = {
-            scene: null, camera: null, renderer: null, controls: null, boardGroup: null, highlightGroup: null, lastMoveGroup: null, selectedRingMesh: null, promoShockwaveMesh: null, promoShockwaveAnim: null, tableFlipAnim: null, boardResetCancel: null, tableGroup: null, clockGroup: null, shadowPlane: null,
+            scene: null, camera: null, renderer: null, controls: null, boardGroup: null, boardSlabGroup: null, highlightGroup: null, lastMoveGroup: null, selectedRingMesh: null, promoShockwaveMesh: null, promoShockwaveAnim: null, tableFlipAnim: null, cameraAnim: null, cameraPreset: 'classic', boardResetCancel: null, tableGroup: null, clockGroup: null, props: null, tableSurfaceY: -0.037, tableHalfWidth: 1.3, tableHalfDepth: 0.925, shadowPlane: null,
             game: null, pieceMeshes: {}, capturedMeshes: [], capturedCount: {w:0, b:0}, selectedSquare: null, lastMove: null, currentLegalMoves: {}, raycaster: new THREE.Raycaster(), mouse: new THREE.Vector2(),
             stream: null, pointerDownTime: 0, animationId: null, squareSize: 0.1, isAnimating: false,
             rgbeLoader: new RGBELoader().setCrossOrigin('anonymous'), textureLoader: new THREE.TextureLoader().setCrossOrigin('anonymous'),
@@ -1846,7 +2026,28 @@
             },
             stopAmbient: function() { this.nodes.forEach(n => { try { n.stop(); } catch(e){} try { n.disconnect(); } catch(e){} }); this.nodes = []; if (this.birdTimeout) clearTimeout(this.birdTimeout); },
             updateAmbientForScene: function(url) { this.stopAmbient(); if (!this.isAmbientPlaying) return; if (!this.ctx) this.init(); const name = (url || '').toLowerCase(); let title = "Silent Room Tone"; if (name.includes('venice') || name.includes('lake') || name.includes('quarry') || name.includes('greenwich')) { this.playWaves(); title = "Nature Sounds"; } if (name.includes('esplanade') || name.includes('quarry') || name.includes('lake') || name.includes('park')) { this.playBirds(); title = title === "Silent Room Tone" ? "Nature & Birds" : title + " & Birds"; } if (name.includes('city') || name.includes('overpass') || name.includes('street')) { this.playCityHum(); title = "Distant City Traffic"; } const titleEl = document.getElementById('music-title'); if(titleEl) titleEl.innerText = title; },
-            toggleAmbient: function() { this.init(); if (this.isAmbientPlaying) { this.isAmbientPlaying = false; this.stopAmbient(); document.getElementById('icon-play-pause').setAttribute('data-lucide', 'play'); document.getElementById('music-visualizer').classList.remove('text-yellow-500', 'animate-pulse'); document.getElementById('music-visualizer').classList.add('text-neutral-600'); document.getElementById('music-title').innerText = "Ambient Audio Paused"; lucide.createIcons(); } else { this.isAmbientPlaying = true; this.updateAmbientForScene(app.ar.currentSceneUrl); document.getElementById('icon-play-pause').setAttribute('data-lucide', 'pause'); document.getElementById('music-visualizer').classList.remove('text-neutral-600'); document.getElementById('music-visualizer').classList.add('text-yellow-500', 'animate-pulse'); lucide.createIcons(); } },
+            toggleAmbient: function() {
+                this.init();
+                const iconEl = document.getElementById('icon-play-pause');
+                const visEl = document.getElementById('music-visualizer');
+                const titleEl = document.getElementById('music-title');
+                const dockBtn = document.getElementById('dock-btn-audio');
+                if (this.isAmbientPlaying) {
+                    this.isAmbientPlaying = false;
+                    this.stopAmbient();
+                    if (iconEl) iconEl.setAttribute('data-lucide', 'volume-x');
+                    if (visEl) visEl.classList.add('hidden');
+                    if (dockBtn) dockBtn.classList.remove('is-active');
+                    if (titleEl) titleEl.innerText = "Ambient Sound Off";
+                } else {
+                    this.isAmbientPlaying = true;
+                    this.updateAmbientForScene(app.ar.currentSceneUrl);
+                    if (iconEl) iconEl.setAttribute('data-lucide', 'volume-2');
+                    if (visEl) visEl.classList.remove('hidden');
+                    if (dockBtn) dockBtn.classList.add('is-active');
+                }
+                lucide.createIcons();
+            },
 
             // 1. Weighted piece move / placement: low-end pitch-drop thud (140Hz -> 45Hz) + 15ms crisp filtered noise transient
             playMove: function(velocity = 1.0) {
@@ -2196,51 +2397,111 @@
                 });
             },
 
-            // 8. Table Flip slam + cascading piece scatter impact SFX
+            // 8. Table Flip slam impact SFX (real bounce clatter is driven by physics impacts via playPropBounce)
             playTableFlip: function() {
                 const ctx = this.init(); if (!ctx) return;
                 const dest = this.master || ctx.destination;
                 const t = ctx.currentTime;
 
-                // Heavy board slam sub-impact
+                // Heavy board/table slam sub-impact
                 const slam = ctx.createOscillator();
                 const slamGain = ctx.createGain();
                 slam.type = 'sine';
-                slam.frequency.setValueAtTime(160, t);
-                slam.frequency.exponentialRampToValueAtTime(28, t + 0.24);
+                slam.frequency.setValueAtTime(175, t);
+                slam.frequency.exponentialRampToValueAtTime(26, t + 0.22);
                 slamGain.gain.setValueAtTime(0.001, t);
-                slamGain.gain.linearRampToValueAtTime(0.95, t + 0.005);
-                slamGain.gain.exponentialRampToValueAtTime(0.001, t + 0.32);
+                slamGain.gain.linearRampToValueAtTime(0.98, t + 0.004);
+                slamGain.gain.exponentialRampToValueAtTime(0.001, t + 0.30);
                 slam.connect(slamGain);
                 slamGain.connect(dest);
-                slam.start(t); slam.stop(t + 0.34);
+                slam.start(t); slam.stop(t + 0.32);
 
-                // Wood slap noise burst
+                // Punchy wood/slate slap noise transient
                 const burst = ctx.createBufferSource();
                 burst.buffer = this.noiseBuffer || this.createNoiseBuffer();
                 const bp = ctx.createBiquadFilter();
-                bp.type = 'bandpass'; bp.frequency.value = 650; bp.Q.value = 0.8;
+                bp.type = 'bandpass'; bp.frequency.value = 620; bp.Q.value = 0.75;
                 const bGain = ctx.createGain();
-                bGain.gain.setValueAtTime(0.75, t);
-                bGain.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+                bGain.gain.setValueAtTime(0.82, t);
+                bGain.gain.exponentialRampToValueAtTime(0.001, t + 0.13);
                 burst.connect(bp); bp.connect(bGain); bGain.connect(dest);
                 if (this.reverb) bGain.connect(this.reverb);
-                burst.start(t, 0, 0.16);
+                burst.start(t, 0, 0.15);
+            },
 
-                // Cascading clatter of flying chess pieces landing
-                for (let i = 0; i < 9; i++) {
-                    const dt = 0.14 + i * 0.075 + Math.random() * 0.04;
-                    const clack = ctx.createBufferSource();
-                    clack.buffer = this.noiseBuffer || this.createNoiseBuffer();
-                    const cf = ctx.createBiquadFilter();
-                    cf.type = 'bandpass'; cf.frequency.value = 1600 + Math.random() * 1400; cf.Q.value = 2.2;
-                    const cg = ctx.createGain();
-                    cg.gain.setValueAtTime(0.001, t + dt);
-                    cg.gain.linearRampToValueAtTime(0.24 * (1 - i / 12), t + dt + 0.003);
-                    cg.gain.exponentialRampToValueAtTime(0.001, t + dt + 0.032);
-                    clack.connect(cf); cf.connect(cg); cg.connect(dest);
-                    clack.start(t + dt, Math.random() * 0.8, 0.04);
+            // Velocity-scaled bounce clatter SFX triggered by actual tabletop collisions
+            playPropBounce: function(impactSpeed = 5, materialType = 'piece') {
+                const ctx = this.init(); if (!ctx) return;
+                const dest = this.master || ctx.destination;
+                const t = ctx.currentTime;
+                const v = Math.min(1, Math.max(0.14, impactSpeed / 12));
+
+                if (materialType === 'board') {
+                    // Heavy hardwood slab slam onto slate table
+                    const thud = ctx.createOscillator();
+                    const tg = ctx.createGain();
+                    thud.type = 'triangle';
+                    thud.frequency.setValueAtTime(132 + Math.random() * 14, t);
+                    thud.frequency.exponentialRampToValueAtTime(34, t + 0.15);
+                    tg.gain.setValueAtTime(0.001, t);
+                    tg.gain.linearRampToValueAtTime(0.75 * v, t + 0.003);
+                    tg.gain.exponentialRampToValueAtTime(0.001, t + 0.19);
+                    thud.connect(tg); tg.connect(dest);
+                    thud.start(t); thud.stop(t + 0.21);
+
+                    const slap = ctx.createBufferSource();
+                    slap.buffer = this.noiseBuffer || this.createNoiseBuffer();
+                    const sf = ctx.createBiquadFilter();
+                    sf.type = 'bandpass'; sf.frequency.value = 520 + Math.random() * 140; sf.Q.value = 0.9;
+                    const sg = ctx.createGain();
+                    sg.gain.setValueAtTime(0.55 * v, t);
+                    sg.gain.exponentialRampToValueAtTime(0.001, t + 0.085);
+                    slap.connect(sf); sf.connect(sg); sg.connect(dest);
+                    if (this.reverb) sg.connect(this.reverb);
+                    slap.start(t, Math.random() * 0.4, 0.1);
+                    return;
                 }
+
+                if (materialType === 'mug') {
+                    // Ceramic cup clink + hollow ring
+                    const ring = ctx.createOscillator();
+                    const rg = ctx.createGain();
+                    ring.type = 'sine';
+                    ring.frequency.setValueAtTime(1240 + Math.random() * 220, t);
+                    rg.gain.setValueAtTime(0.001, t);
+                    rg.gain.linearRampToValueAtTime(0.22 * v, t + 0.002);
+                    rg.gain.exponentialRampToValueAtTime(0.001, t + 0.075);
+                    ring.connect(rg); rg.connect(dest);
+                    ring.start(t); ring.stop(t + 0.08);
+                }
+
+                // Crisp wooden/marble/metal impact transient
+                const knock = ctx.createOscillator();
+                const kg = ctx.createGain();
+                knock.type = 'sine';
+                const startHz = materialType === 'metal' ? 320 : 210 + Math.random() * 70;
+                knock.frequency.setValueAtTime(startHz, t);
+                knock.frequency.exponentialRampToValueAtTime(62, t + 0.045);
+                kg.gain.setValueAtTime(0.001, t);
+                kg.gain.linearRampToValueAtTime(0.32 * v, t + 0.002);
+                kg.gain.exponentialRampToValueAtTime(0.001, t + 0.055);
+                knock.connect(kg); kg.connect(dest);
+                knock.start(t); knock.stop(t + 0.06);
+
+                const clack = ctx.createBufferSource();
+                clack.buffer = this.noiseBuffer || this.createNoiseBuffer();
+                const cf = ctx.createBiquadFilter();
+                cf.type = 'bandpass';
+                cf.frequency.value = materialType === 'mug'
+                    ? 2700 + Math.random() * 600
+                    : (materialType === 'metal' ? 1950 + Math.random() * 550 : 1450 + Math.random() * 1350);
+                cf.Q.value = materialType === 'mug' ? 3.2 : 2.1;
+                const cg = ctx.createGain();
+                cg.gain.setValueAtTime(0.001, t);
+                cg.gain.linearRampToValueAtTime(0.30 * v, t + 0.002);
+                cg.gain.exponentialRampToValueAtTime(0.001, t + 0.036);
+                clack.connect(cf); cf.connect(cg); cg.connect(dest);
+                clack.start(t, Math.random() * 0.8, 0.042);
             },
 
             // Unified move SFX router (backward compatible with existing move/capture/check/checkmate calls)
@@ -2336,8 +2597,10 @@
             ['messages', 'leaderboard', 'arena', 'radar'].forEach(view => {
                 const btn = getEl(`nav-${view}-btn`);
                 if (btn) {
-                    if (state.mainSubView === view) { btn.classList.add('text-yellow-500'); btn.classList.remove('text-neutral-400'); }
-                    else { btn.classList.remove('text-yellow-500'); btn.classList.add('text-neutral-400'); }
+                    const isActive = state.mainSubView === view;
+                    btn.classList.toggle('text-[#d4af37]', isActive);
+                    btn.classList.toggle('bg-[#d4af37]/10', isActive);
+                    btn.classList.toggle('text-neutral-400', !isActive);
                 }
             });
             renderIcons();
@@ -2444,7 +2707,7 @@
                 if (state.mainSubView === 'radar') { container.innerHTML = templateRadar(); setTimeout(() => initRadarMap(), 50); }
                 else if (state.mainSubView === 'arena') { container.innerHTML = templateArena(); setTimeout(() => app.init3DScene(), 50); }
             } else {
-                container.className = "flex-1 min-h-0 relative flex flex-col pt-20 overflow-y-auto h-[calc(100dvh)]";
+                container.className = "flex-1 min-h-0 relative flex flex-col pt-16 overflow-y-auto h-[calc(100dvh)]";
                 if (state.mainSubView === 'profile') container.innerHTML = templateProfile();
                 else if (state.mainSubView === 'messages') container.innerHTML = templateMessages();
                 else if (state.mainSubView === 'leaderboard') container.innerHTML = templateLeaderboard();
@@ -2463,10 +2726,10 @@
 
                     <!-- Game Over Overlay -->
                     <div id="game-over-banner" class="absolute inset-0 z-[100] flex items-center justify-center pointer-events-none opacity-0 transition-opacity duration-300 hidden">
-                        <div class="bg-black/85 backdrop-blur-xl border-y border-yellow-500/50 w-full py-8 sm:py-10 flex flex-col items-center justify-center shadow-[0_0_50px_rgba(234,179,8,0.2)] transform scale-95 transition-transform duration-300 pointer-events-auto" id="game-over-content">
-                            <div id="game-over-icon-wrap" class="bg-yellow-500/20 p-3.5 rounded-full mb-3 shadow-[0_0_20px_rgba(234,179,8,0.4)]"><i id="game-over-icon" data-lucide="crown" class="h-10 w-10 text-yellow-500 animate-pulse"></i></div>
-                            <h1 id="game-over-title" class="text-4xl sm:text-6xl font-black text-white uppercase tracking-widest mb-1.5 drop-shadow-2xl text-center px-4">Checkmate</h1>
-                            <p class="text-lg sm:text-xl font-bold text-yellow-500 uppercase tracking-widest mb-5 text-center px-4" id="game-over-subtitle">White Wins</p>
+                        <div class="bg-[#0e1015]/82 backdrop-blur-2xl border-y border-white/[0.08] w-full py-8 sm:py-10 flex flex-col items-center justify-center shadow-[0_24px_80px_rgba(0,0,0,0.65)] transform scale-95 transition-transform duration-300 pointer-events-auto" id="game-over-content">
+                            <div id="game-over-icon-wrap" class="bg-[#d4af37]/15 border border-[#d4af37]/30 p-3.5 rounded-full mb-3 shadow-[0_0_24px_rgba(212,175,55,0.22)]"><i id="game-over-icon" data-lucide="crown" class="h-9 w-9 text-[#d4af37]"></i></div>
+                            <h1 id="game-over-title" class="text-3xl sm:text-5xl font-bold text-white tracking-tight mb-1 text-center px-4">Checkmate</h1>
+                            <p class="text-sm sm:text-base font-semibold text-[#d4af37] uppercase tracking-[0.2em] mb-5 text-center px-4" id="game-over-subtitle">White Wins</p>
 
                             <!-- Mechanic #1: Rank Bar + Promotion Ceremony (click anywhere on card to skip immediately) -->
                             <div id="rank-reveal-panel" onclick="app.skipRankReveal()" title="Click to skip animation" class="hidden w-full max-w-md mx-auto px-4 mb-6 cursor-pointer select-none">
@@ -2535,122 +2798,187 @@
                     </div>
 
                     <!-- Bot Personality Banter Speech Bubble -->
-                    <div id="bot-banter-bubble" class="hidden opacity-0 translate-y-2 transition-all duration-250 fixed right-4 sm:right-6 top-[26%] z-40 max-w-[260px] sm:max-w-[300px] pointer-events-none">
-                        <div class="bg-neutral-900/95 backdrop-blur-md border border-yellow-500/60 rounded-2xl px-3.5 py-2.5 shadow-[0_0_25px_rgba(234,179,8,0.22)]">
+                    <div id="bot-banter-bubble" class="hidden opacity-0 translate-y-2 transition-all duration-300 fixed right-4 sm:right-6 top-[138px] z-40 max-w-[250px] sm:max-w-[280px] pointer-events-none">
+                        <div class="studio-glass px-3.5 py-2.5 border-[#d4af37]/30">
                             <div class="flex items-center gap-1.5 mb-1">
-                                <span class="w-2 h-2 rounded-full bg-yellow-400"></span>
-                                <span id="bot-banter-name" class="text-[10px] font-black uppercase tracking-wider text-yellow-400 truncate">Bot</span>
+                                <span class="w-1.5 h-1.5 rounded-full bg-[#d4af37]"></span>
+                                <span id="bot-banter-name" class="text-[10px] font-semibold uppercase tracking-wider text-[#d4af37] truncate">Bot</span>
                             </div>
-                            <p id="bot-banter-text" class="text-xs font-bold text-neutral-100 leading-snug"></p>
+                            <p id="bot-banter-text" class="text-xs font-medium text-neutral-200 leading-snug"></p>
                         </div>
                     </div>
 
-                    <!-- 2D Clock UI Layer -->
-                    <div class="absolute right-4 sm:right-6 top-1/2 -translate-y-1/2 flex flex-col gap-12 sm:gap-24 pointer-events-none z-30">
-                        <!-- Opponent Clock -->
-                        <div id="ui-clock-top-container" class="glass-panel px-4 py-3 sm:px-6 sm:py-4 rounded-2xl border border-neutral-700 bg-neutral-900/90 backdrop-blur-md shadow-2xl transition-all duration-300 transform pointer-events-auto min-w-[120px] opacity-90 hover:opacity-100">
-                            <div class="text-[10px] sm:text-xs font-bold text-neutral-500 uppercase tracking-widest mb-1 text-center" id="ui-clock-top-label">Opponent</div>
-                            <div class="font-mono text-3xl sm:text-5xl font-black text-neutral-300 tracking-wider text-center" id="ui-clock-top-time">10:00</div>
-                        </div>
+                    <!-- Minimalist Frosted-Glass Arena HUD (80%+ open to 3D board) -->
+                    <div id="ar-ui-layer" class="absolute inset-0 z-20 pointer-events-none flex flex-col justify-between pt-[66px] pb-4 sm:pb-6 px-3 sm:px-6">
 
-                        <!-- Player Clock -->
-                        <div id="ui-clock-bottom-container" class="glass-panel px-4 py-3 sm:px-6 sm:py-4 rounded-2xl border border-neutral-700 bg-neutral-900/90 backdrop-blur-md shadow-2xl transition-all duration-300 transform pointer-events-auto min-w-[120px] opacity-90 hover:opacity-100">
-                            <div class="text-[10px] sm:text-xs font-bold text-neutral-500 uppercase tracking-widest mb-1 text-center" id="ui-clock-bottom-label">You</div>
-                            <div class="font-mono text-3xl sm:text-5xl font-black text-white tracking-wider text-center" id="ui-clock-bottom-time">10:00</div>
-                        </div>
-                    </div>
-
-                    <!-- Quick Chat Menu Overlay -->
-                    <div id="quick-chat-menu" class="hidden absolute bottom-24 right-4 sm:right-6 bg-neutral-900/90 backdrop-blur-md border border-neutral-700 rounded-xl p-2 shadow-2xl flex-col gap-1 z-50 pointer-events-auto min-w-[160px]">
-                        <button onclick="app.sendQuickChat('Good luck, have fun!')" class="text-xs font-bold text-white hover:bg-neutral-800 px-3 py-2 rounded text-left transition-colors flex items-center"><span class="mr-2">🤝</span> Good luck!</button>
-                        <button onclick="app.sendQuickChat('Great move!')" class="text-xs font-bold text-white hover:bg-neutral-800 px-3 py-2 rounded text-left transition-colors flex items-center"><span class="mr-2">🔥</span> Great move!</button>
-                        <button onclick="app.sendQuickChat('Oops!')" class="text-xs font-bold text-white hover:bg-neutral-800 px-3 py-2 rounded text-left transition-colors flex items-center"><span class="mr-2">😅</span> Oops!</button>
-                        <button onclick="app.sendQuickChat('Well played!')" class="text-xs font-bold text-white hover:bg-neutral-800 px-3 py-2 rounded text-left transition-colors flex items-center"><span class="mr-2">👏</span> Well played!</button>
-                        <button onclick="app.sendQuickChat('Thanks!')" class="text-xs font-bold text-white hover:bg-neutral-800 px-3 py-2 rounded text-left transition-colors flex items-center"><span class="mr-2">🙏</span> Thanks!</button>
-                    </div>
-
-                    <!-- Main UI Overlay -->
-                    <div id="ar-ui-layer" class="absolute inset-0 z-20 pointer-events-none flex flex-col justify-between pt-24 pb-6 px-4 sm:px-6">
-                        <div class="flex flex-col sm:flex-row justify-between items-start gap-4 w-full pr-[140px] sm:pr-[180px]">
-                            <div class="flex flex-col gap-2 w-full sm:max-w-md">
-                                <div class="glass-panel px-4 py-2.5 rounded-xl pointer-events-auto flex items-center border border-yellow-500/30 hover:border-yellow-500 transition-colors bg-neutral-900/80 backdrop-blur-md">
-                                    <i data-lucide="map-pin" class="w-4 h-4 text-blue-400 mr-2 shrink-0"></i>
-                                    <select id="location-select" onchange="app.changeLocation(this.value)" class="w-full bg-transparent text-white text-xs sm:text-sm font-bold outline-none cursor-pointer uppercase tracking-wider truncate appearance-none">
-                                        <option value="webcam" class="bg-neutral-900 text-white font-bold">📷 Room Mapping (Webcam AR)</option>
-                                        <option value="studio" class="bg-neutral-900 text-white font-bold">Pure Photo Studio</option>
-                                        <optgroup label="--- EDITOR'S CHOICE ---" class="bg-neutral-950 text-yellow-500 font-black">
-                                            <option value="https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/greenwich_park_02_1k.hdr" class="bg-neutral-900 text-white font-bold" selected>Greenwich Park 02</option>
-                                            <option value="https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/venice_sunset_1k.hdr" class="bg-neutral-900 text-white font-bold">Venetian Sunset</option>
-                                            <option value="https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/royal_esplanade_1k.hdr" class="bg-neutral-900 text-white font-bold">The Grand Esplanade</option>
-                                            <option value="https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/pedestrian_overpass_1k.hdr" class="bg-neutral-900 text-white font-bold">Neon Overpass</option>
-                                            <option value="https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/quarry_01_1k.hdr" class="bg-neutral-900 text-white font-bold">Secluded Quarry</option>
-                                        </optgroup>
-                                    </select>
+                        <!-- Top Edge: Ultra-Clean Translucent Clock Pills + Centered Turn Indicator -->
+                        <div class="flex items-start justify-between gap-2 w-full">
+                            <!-- Opponent Clock Pill -->
+                            <div id="ui-clock-top-container" class="studio-clock-pill pointer-events-auto px-3.5 py-2 sm:px-4 sm:py-2.5 min-w-[108px] sm:min-w-[144px]">
+                                <div class="flex items-center justify-between gap-2 mb-0.5">
+                                    <span id="ui-clock-top-label" class="text-[10px] font-semibold text-neutral-400 uppercase tracking-[0.12em] truncate max-w-[92px] sm:max-w-[116px]">Opponent</span>
+                                    <span class="w-1.5 h-1.5 rounded-full bg-neutral-600 shrink-0"></span>
                                 </div>
-                                <div class="flex gap-2 pointer-events-auto">
-                                    <div class="glass-panel px-3 py-2 rounded-lg flex-1 flex items-center bg-neutral-900/80 backdrop-blur-md border border-neutral-700 hover:border-neutral-500 transition-colors cursor-pointer"><select id="time-select" onchange="app.updateConditions()" class="w-full bg-transparent text-white text-[10px] sm:text-xs font-bold outline-none cursor-pointer uppercase tracking-wider appearance-none"><option value="day" class="bg-neutral-900">Daytime</option><option value="sunset" class="bg-neutral-900" selected>Sunset</option><option value="night" class="bg-neutral-900">Night</option></select></div>
-                                    <div class="glass-panel px-3 py-2 rounded-lg flex-1 flex items-center bg-neutral-900/80 backdrop-blur-md border border-neutral-700 hover:border-neutral-500 transition-colors cursor-pointer"><select id="weather-select" onchange="app.updateConditions()" class="w-full bg-transparent text-white text-[10px] sm:text-xs font-bold outline-none cursor-pointer uppercase tracking-wider appearance-none"><option value="clear" class="bg-neutral-900">Clear</option><option value="overcast" class="bg-neutral-900">Overcast</option><option value="rain" class="bg-neutral-900" selected>Rain</option></select></div>
-                                    <button onclick="app.randomizeEnvironment()" class="bg-yellow-500 text-neutral-950 px-3 py-2 rounded-lg font-black hover:bg-yellow-400 transition-colors shadow-sm shrink-0"><i data-lucide="dices" class="w-4 h-4"></i></button>
-                                </div>
+                                <div id="ui-clock-top-time" class="tabular-nums text-xl sm:text-2xl font-semibold text-neutral-200 tracking-tight leading-none">10:00</div>
+                                <div class="clock-active-bar"></div>
                             </div>
-                            <div class="flex flex-col items-stretch sm:items-end gap-2 w-full sm:w-auto">
-                                <div class="glass-panel p-1 rounded-xl pointer-events-auto flex gap-1 border border-neutral-700 w-full sm:w-auto bg-neutral-900/80 backdrop-blur-md items-center shadow-lg">
-                                    <button onclick="app.findMatch()" id="btn-find-match" class="${state.activeGame ? 'hidden' : ''} flex-1 bg-blue-600 hover:bg-blue-500 text-white px-3 sm:px-4 py-2 rounded-lg font-black text-xs transition-colors shadow-[0_0_15px_rgba(37,99,235,0.4)] uppercase tracking-wide truncate">Find Match</button>
-                                    <button onclick="app.playBot()" id="btn-play-bot" class="${state.activeGame ? 'hidden' : ''} flex-1 bg-green-600 hover:bg-green-500 text-white px-3 sm:px-4 py-2 rounded-lg font-black text-xs transition-colors shadow-[0_0_15px_rgba(22,163,74,0.4)] uppercase tracking-wide truncate">Play AI</button>
 
-                                    <button onclick="app.openCurrentGameChat()" id="btn-arena-chat" class="${state.activeGame && !state.activeGame.isBot ? '' : 'hidden'} flex-1 bg-purple-600 hover:bg-purple-500 text-white px-3 sm:px-4 py-2 rounded-lg font-black text-xs transition-colors shadow-[0_0_15px_rgba(147,51,234,0.4)] uppercase tracking-wide truncate">Chat</button>
-                                    <button onclick="app.toggleQuickChat()" id="btn-quick-chat" class="${state.activeGame && !state.activeGame.isBot ? '' : 'hidden'} flex-1 bg-pink-600 hover:bg-pink-500 text-white px-3 sm:px-4 py-2 rounded-lg font-black text-xs transition-colors shadow-[0_0_15px_rgba(219,39,119,0.4)] uppercase tracking-wide truncate">Quick</button>
+                            <!-- Minimalist Centered Turn Pill (Desktop) -->
+                            <div id="ar-game-status" class="hidden sm:flex pointer-events-auto studio-glass px-4 py-2 text-xs font-medium tracking-wide text-neutral-200 items-center gap-2 self-center">
+                                <span class="w-2 h-2 rounded-full bg-[#d4af37] shadow-[0_0_8px_rgba(212,175,55,0.8)]"></span>
+                                <span>White's Turn</span>
+                            </div>
 
-                                    <button onclick="app.leaveMatch()" id="btn-leave-match" class="${state.activeGame ? '' : 'hidden'} flex-1 bg-red-600 hover:bg-red-500 text-white px-3 sm:px-4 py-2 rounded-lg font-black text-xs transition-colors uppercase tracking-wide truncate shadow-[0_0_15px_rgba(220,38,38,0.4)]">Resign Match</button>
+                            <!-- Your Clock Pill -->
+                            <div id="ui-clock-bottom-container" class="studio-clock-pill pointer-events-auto px-3.5 py-2 sm:px-4 sm:py-2.5 min-w-[108px] sm:min-w-[144px] text-right">
+                                <div class="flex items-center justify-between gap-2 mb-0.5">
+                                    <span class="w-1.5 h-1.5 rounded-full bg-[#d4af37] shrink-0"></span>
+                                    <span id="ui-clock-bottom-label" class="text-[10px] font-semibold text-neutral-400 uppercase tracking-[0.12em] truncate max-w-[92px] sm:max-w-[116px]">You</span>
+                                </div>
+                                <div id="ui-clock-bottom-time" class="tabular-nums text-xl sm:text-2xl font-semibold text-white tracking-tight leading-none">10:00</div>
+                                <div class="clock-active-bar"></div>
+                            </div>
+                        </div>
+
+                        <!-- Subtle Auto-Hiding Interaction Hint -->
+                        <div id="swipe-hint" class="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 studio-glass px-4 py-2 rounded-full text-xs font-medium pointer-events-none opacity-85 flex items-center gap-2 transition-opacity duration-700 text-neutral-200">
+                            <i data-lucide="move-3d" class="w-3.5 h-3.5 text-[#d4af37]"></i>
+                            <span>Drag to orbit · Tap piece to play</span>
+                        </div>
+
+                        <!-- Bottom Anchor: Floating Drawers + Single 52px Icon-Driven Dock -->
+                        <div class="relative flex flex-col items-center justify-end w-full gap-2.5 pointer-events-none">
+
+                            <!-- Floating Post-Table-Flip Rematch Bar (keeps 3D aftermath unobstructed) -->
+                            <div id="post-flip-rematch-bar" class="hidden pointer-events-auto studio-glass flex items-center gap-2 px-2.5 py-2 border-[#d4af37]/40">
+                                <button id="btn-post-flip-rematch" type="button" onclick="app.handlePostFlipRematch()" class="studio-cta-primary px-4 py-2 text-xs uppercase tracking-wider flex items-center gap-1.5">
+                                    <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> Rematch
+                                </button>
+                                <button type="button" onclick="app.showGameOverBanner(null, { winnerColor: state.lastGameOutcome === 'win' ? (state.activeGame?.myColor || 'w') : null, reason: 'Match Over' })" class="studio-cta-secondary px-3.5 py-2 text-xs uppercase tracking-wider">
+                                    Summary
+                                </button>
+                            </div>
+
+                            <!-- Quick Chat Popover -->
+                            <div id="quick-chat-menu" class="hidden pointer-events-auto studio-glass p-1.5 flex-col gap-0.5 min-w-[170px] z-50">
+                                <button onclick="app.sendQuickChat('Good luck, have fun!')" class="text-xs font-medium text-neutral-200 hover:bg-white/[0.08] px-3 py-2 rounded-[10px] text-left transition-colors flex items-center gap-2"><span>🤝</span> Good luck!</button>
+                                <button onclick="app.sendQuickChat('Great move!')" class="text-xs font-medium text-neutral-200 hover:bg-white/[0.08] px-3 py-2 rounded-[10px] text-left transition-colors flex items-center gap-2"><span>🔥</span> Great move!</button>
+                                <button onclick="app.sendQuickChat('Oops!')" class="text-xs font-medium text-neutral-200 hover:bg-white/[0.08] px-3 py-2 rounded-[10px] text-left transition-colors flex items-center gap-2"><span>😅</span> Oops!</button>
+                                <button onclick="app.sendQuickChat('Well played!')" class="text-xs font-medium text-neutral-200 hover:bg-white/[0.08] px-3 py-2 rounded-[10px] text-left transition-colors flex items-center gap-2"><span>👏</span> Well played!</button>
+                                <button onclick="app.sendQuickChat('Thanks!')" class="text-xs font-medium text-neutral-200 hover:bg-white/[0.08] px-3 py-2 rounded-[10px] text-left transition-colors flex items-center gap-2"><span>🙏</span> Thanks!</button>
+                            </div>
+
+                            <!-- Popover Drawer 1: Matchmaking & Bot Lab -->
+                            <div id="dock-drawer-play" class="studio-drawer absolute bottom-[64px] w-[min(320px,calc(100vw-24px))] p-3.5 z-40">
+                                <div class="flex items-center justify-between mb-2.5">
+                                    <span class="text-[11px] font-semibold uppercase tracking-[0.12em] text-neutral-400">Play &amp; Match</span>
+                                    <button type="button" onclick="app.closeDockDrawers()" class="text-neutral-500 hover:text-white transition-colors p-0.5" aria-label="Close"><i data-lucide="x" class="w-3.5 h-3.5"></i></button>
+                                </div>
+                                <div class="grid grid-cols-2 gap-2 mb-3">
+                                    <button onclick="app.closeDockDrawers(); app.findMatch()" id="btn-find-match" class="${state.activeGame ? 'hidden' : ''} studio-cta-primary px-3 py-2.5 text-xs tracking-wide truncate">Find Match</button>
+                                    <button onclick="app.closeDockDrawers(); app.playBot()" id="btn-play-bot" class="${state.activeGame ? 'hidden' : ''} studio-cta-secondary px-3 py-2.5 text-xs tracking-wide truncate">Play AI</button>
+
+                                    <button onclick="app.closeDockDrawers(); app.openCurrentGameChat()" id="btn-arena-chat" class="${state.activeGame && !state.activeGame.isBot ? '' : 'hidden'} studio-cta-secondary px-3 py-2.5 text-xs tracking-wide truncate">Match Chat</button>
+                                    <button onclick="app.closeDockDrawers(); app.toggleQuickChat()" id="btn-quick-chat" class="${state.activeGame && !state.activeGame.isBot ? '' : 'hidden'} studio-cta-secondary px-3 py-2.5 text-xs tracking-wide truncate">Quick Chat</button>
+                                    <button onclick="app.closeDockDrawers(); app.leaveMatch()" id="btn-leave-match" class="${state.activeGame ? '' : 'hidden'} col-span-2 px-3 py-2.5 rounded-[12px] bg-red-500/15 hover:bg-red-500/25 border border-red-400/25 text-red-300 font-semibold text-xs tracking-wide transition-colors">Resign Match</button>
                                 </div>
 
-                                <!-- Active Bot & 126-Bot Ladder / Custom CPU Lab Launcher -->
-                                <div id="ai-difficulty-panel" class="${state.activeGame && !state.activeGame.isBot ? 'hidden' : ''} pointer-events-auto glass-panel px-3 py-2.5 rounded-xl border border-neutral-700/90 bg-neutral-900/90 backdrop-blur-md shadow-lg min-w-[235px]">
+                                <div id="ai-difficulty-panel" class="${state.activeGame && !state.activeGame.isBot ? 'hidden' : ''} pt-2.5 border-t border-white/[0.08]">
                                     <div class="flex items-center justify-between gap-2 mb-1">
-                                        <span id="hud-bot-name" class="text-xs font-black text-white truncate">Maren (1250)</span>
-                                        <span id="ai-engine-badge" class="text-[9px] font-bold uppercase tracking-wider text-emerald-400 shrink-0">Stockfish 19 WASM</span>
+                                        <span id="hud-bot-name" class="text-xs font-semibold text-white truncate">Maren (1250)</span>
+                                        <span id="ai-engine-badge" class="text-[10px] font-medium text-[#d4af37] shrink-0">Stockfish 19</span>
                                     </div>
-                                    <div class="flex items-center justify-between gap-2 mb-2 text-[10px] font-bold text-neutral-400">
+                                    <div class="flex items-center justify-between gap-2 mb-2.5 text-[11px] text-neutral-400">
                                         <span id="hud-bot-meta" class="truncate">Tactician</span>
-                                        <span id="hud-ladder-progress" class="text-yellow-400 font-mono shrink-0">0/126 Defeated</span>
+                                        <span id="hud-ladder-progress" class="tabular-nums text-neutral-300 shrink-0">0/126 Defeated</span>
                                     </div>
                                     <div class="grid grid-cols-2 gap-1.5">
-                                        <button type="button" id="btn-open-bot-ladder" onclick="app.openBotSelector('ladder')" class="px-2.5 py-1.5 rounded-lg bg-yellow-500 hover:bg-yellow-400 text-neutral-950 font-black text-[10px] uppercase tracking-wider transition-colors flex items-center justify-center gap-1">
-                                            <i data-lucide="trophy" class="w-3 h-3"></i> 126 Bots
+                                        <button type="button" id="btn-open-bot-ladder" onclick="app.closeDockDrawers(); app.openBotSelector('ladder')" class="studio-cta-secondary px-2.5 py-2 text-[11px] flex items-center justify-center gap-1.5">
+                                            <i data-lucide="trophy" class="w-3.5 h-3.5 text-[#d4af37]"></i> 126 Bots
                                         </button>
-                                        <button type="button" id="btn-open-custom-cpu" onclick="app.openBotSelector('custom')" class="px-2.5 py-1.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-white border border-neutral-600 font-black text-[10px] uppercase tracking-wider transition-colors flex items-center justify-center gap-1">
-                                            <i data-lucide="sliders-horizontal" class="w-3 h-3 text-yellow-400"></i> Custom CPU
+                                        <button type="button" id="btn-open-custom-cpu" onclick="app.closeDockDrawers(); app.openBotSelector('custom')" class="studio-cta-secondary px-2.5 py-2 text-[11px] flex items-center justify-center gap-1.5">
+                                            <i data-lucide="sliders-horizontal" class="w-3.5 h-3.5 text-[#d4af37]"></i> Custom CPU
                                         </button>
                                     </div>
                                 </div>
                             </div>
-                        </div>
-                        <div id="swipe-hint" class="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 glass-panel px-6 py-3 rounded-full text-sm font-bold pointer-events-none opacity-90 flex items-center transition-opacity duration-700 bg-neutral-900/80 backdrop-blur-md text-white border border-neutral-700"><i data-lucide="move-3d" class="w-4 h-4 mr-2 text-yellow-500"></i> Swipe to look around • Tap to play</div>
-                        <div class="flex flex-col justify-end items-start w-full pr-[140px] sm:pr-[180px]">
-                            <div class="pointer-events-auto glass-panel px-4 py-3 rounded-2xl flex items-center mb-4 max-w-[280px] sm:max-w-[320px] w-full border border-neutral-700 bg-neutral-900/80 backdrop-blur-md">
-                                <button onclick="app.audio.toggleAmbient()" class="mr-3 hover:text-yellow-500 transition-colors text-white focus:outline-none"><i id="icon-play-pause" data-lucide="play" class="w-5 h-5 fill-current"></i></button>
-                                <div class="overflow-hidden flex-1 relative whitespace-nowrap music-title-container"><div id="music-title" class="text-xs font-bold text-neutral-300 uppercase tracking-wider truncate">Ambient Audio Paused</div></div>
-                                <i id="music-visualizer" data-lucide="waves" class="w-4 h-4 ml-3 text-neutral-600 shrink-0 transition-colors"></i>
-                            </div>
-                            <div class="flex justify-between items-end w-full gap-2">
-                                <div class="flex flex-wrap items-center gap-2 sm:gap-2.5 pointer-events-auto">
-                                    <button onclick="app.resetGameAR()" title="Reset Board" class="glass-panel hover:bg-white/10 text-white w-11 h-11 sm:w-12 sm:h-12 rounded-full flex items-center justify-center border border-neutral-700 bg-neutral-900/80 backdrop-blur-md hover:border-white/30"><i data-lucide="refresh-cw" class="w-4 h-4 sm:w-5 sm:h-5"></i></button>
-                                    <button onclick="app.undoMoveAR()" title="Undo Move" class="glass-panel hover:bg-white/10 text-white w-11 h-11 sm:w-12 sm:h-12 rounded-full flex items-center justify-center border border-neutral-700 bg-neutral-900/80 backdrop-blur-md hover:border-white/30"><i data-lucide="undo-2" class="w-4 h-4 sm:w-5 sm:h-5"></i></button>
-                                    <button id="btn-friends-hangout" type="button" onclick="app.friends.open()" class="glass-panel hover:bg-white/10 text-white h-11 sm:h-12 px-3.5 rounded-full flex items-center gap-2 border border-neutral-700 bg-neutral-900/85 backdrop-blur-md hover:border-yellow-500/60 transition-colors text-[11px] font-black uppercase tracking-wider shadow-lg">
-                                        <i data-lucide="users" class="w-4 h-4 text-yellow-400 shrink-0"></i>
-                                        <span>Friends &amp; Hangout</span>
-                                        <span id="hud-friends-online-badge" class="hidden px-1.5 py-0.5 rounded-full bg-emerald-500 text-neutral-950 font-mono text-[10px] font-black leading-none">0</span>
-                                    </button>
-                                    <button id="btn-theme-shop" type="button" onclick="app.themeShop.open()" class="glass-panel hover:bg-white/10 text-white h-11 sm:h-12 px-3.5 rounded-full flex items-center gap-2 border border-neutral-700 bg-neutral-900/85 backdrop-blur-md hover:border-purple-400/70 transition-colors text-[11px] font-black uppercase tracking-wider shadow-lg">
-                                        <i data-lucide="palette" class="w-4 h-4 text-purple-400 shrink-0"></i>
-                                        <span>3D Themes</span>
-                                    </button>
-                                    <button id="btn-facecam-toggle" type="button" onclick="app.facecam.toggle()" class="hidden glass-panel hover:bg-white/10 text-white h-11 sm:h-12 px-3.5 rounded-full flex items-center gap-2 border border-emerald-500/50 bg-emerald-600/20 backdrop-blur-md hover:bg-emerald-600/35 transition-colors text-[11px] font-black uppercase tracking-wider shadow-lg">
-                                        <i data-lucide="video" class="w-4 h-4 text-emerald-400 shrink-0"></i>
-                                        <span id="btn-facecam-label">Facecam</span>
-                                    </button>
+
+                            <!-- Popover Drawer 2: Camera Angles & Studio Atmosphere -->
+                            <div id="dock-drawer-camera" class="studio-drawer absolute bottom-[64px] w-[min(320px,calc(100vw-24px))] p-3.5 z-40">
+                                <div class="flex items-center justify-between mb-2.5">
+                                    <span class="text-[11px] font-semibold uppercase tracking-[0.12em] text-neutral-400">Camera &amp; Studio</span>
+                                    <button type="button" onclick="app.closeDockDrawers()" class="text-neutral-500 hover:text-white transition-colors p-0.5" aria-label="Close"><i data-lucide="x" class="w-3.5 h-3.5"></i></button>
                                 </div>
-                                <div id="ar-game-status" class="pointer-events-auto glass-panel px-4 sm:px-6 py-2.5 sm:py-3.5 rounded-full font-black text-xs sm:text-sm uppercase tracking-wider border-l-4 border-l-yellow-500 flex items-center shadow-2xl bg-neutral-900/90 backdrop-blur-md text-white shrink-0"><span class="w-2 sm:w-2.5 h-2 sm:h-2.5 rounded-full bg-yellow-500 mr-2 sm:mr-3 shadow-[0_0_10px_rgba(234,179,8,0.8)] animate-pulse"></span> White's Turn</div>
+                                <div class="grid grid-cols-2 gap-1.5 mb-3">
+                                    <button type="button" data-cam-preset="classic" onclick="app.setCameraPreset('classic')" class="cam-preset-btn studio-cta-secondary px-2.5 py-2 text-[11px] text-center">Classic 3/4</button>
+                                    <button type="button" data-cam-preset="broadcast" onclick="app.setCameraPreset('broadcast')" class="cam-preset-btn studio-cta-secondary px-2.5 py-2 text-[11px] text-center">Broadcast Low</button>
+                                    <button type="button" data-cam-preset="top" onclick="app.setCameraPreset('top')" class="cam-preset-btn studio-cta-secondary px-2.5 py-2 text-[11px] text-center">Overhead</button>
+                                    <button type="button" data-cam-preset="cinematic" onclick="app.setCameraPreset('cinematic')" class="cam-preset-btn studio-cta-secondary px-2.5 py-2 text-[11px] text-center">Architectural</button>
+                                </div>
+                                <div class="pt-2.5 border-t border-white/[0.08] space-y-2">
+                                    <label class="block text-[10px] font-semibold uppercase tracking-[0.12em] text-neutral-500">Backdrop</label>
+                                    <select id="location-select" onchange="app.changeLocation(this.value)" class="w-full bg-white/[0.05] border border-white/[0.09] rounded-[10px] px-2.5 py-2 text-xs font-medium text-neutral-100 outline-none focus:border-[#d4af37] cursor-pointer">
+                                        <option value="studio" class="bg-[#111318] text-white" selected>Architectural Studio (Default)</option>
+                                        <option value="webcam" class="bg-[#111318] text-white">Room Mapping (Webcam AR)</option>
+                                        <optgroup label="Outdoor HDRIs" class="bg-[#0b0d12] text-[#d4af37]">
+                                            <option value="https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/greenwich_park_02_1k.hdr" class="bg-[#111318] text-white">Greenwich Park 02</option>
+                                            <option value="https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/venice_sunset_1k.hdr" class="bg-[#111318] text-white">Venetian Sunset</option>
+                                            <option value="https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/royal_esplanade_1k.hdr" class="bg-[#111318] text-white">The Grand Esplanade</option>
+                                            <option value="https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/pedestrian_overpass_1k.hdr" class="bg-[#111318] text-white">Neon Overpass</option>
+                                        </optgroup>
+                                    </select>
+                                    <div class="grid grid-cols-2 gap-1.5">
+                                        <select id="time-select" onchange="app.updateConditions()" class="bg-white/[0.05] border border-white/[0.09] rounded-[10px] px-2.5 py-1.5 text-[11px] font-medium text-neutral-200 outline-none focus:border-[#d4af37] cursor-pointer">
+                                            <option value="day" class="bg-[#111318]" selected>Studio Softlight</option>
+                                            <option value="sunset" class="bg-[#111318]">Warm Dusk</option>
+                                            <option value="night" class="bg-[#111318]">Midnight</option>
+                                        </select>
+                                        <select id="weather-select" onchange="app.updateConditions()" class="bg-white/[0.05] border border-white/[0.09] rounded-[10px] px-2.5 py-1.5 text-[11px] font-medium text-neutral-200 outline-none focus:border-[#d4af37] cursor-pointer">
+                                            <option value="clear" class="bg-[#111318]" selected>Clear</option>
+                                            <option value="overcast" class="bg-[#111318]">Soft Diffused</option>
+                                            <option value="rain" class="bg-[#111318]">Rain</option>
+                                        </select>
+                                    </div>
+                                    <div class="flex items-center justify-between pt-1 text-[11px] text-neutral-400">
+                                        <span id="music-title" class="truncate">Ambient Sound Off</span>
+                                        <button type="button" onclick="app.audio.toggleAmbient()" class="text-[#d4af37] hover:underline font-medium shrink-0 ml-2">Toggle Audio</button>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Single Sleek Icon-Driven Bottom Dock Pill (52px height) -->
+                            <div id="studio-bottom-dock" class="studio-dock pointer-events-auto" role="toolbar" aria-label="Arena Controls">
+                                <button id="dock-btn-play" type="button" onclick="app.toggleDockDrawer('play')" class="studio-dock-btn is-gold" title="Play & Match" aria-label="Play and Match">
+                                    <i data-lucide="swords" class="w-[18px] h-[18px]"></i>
+                                </button>
+                                <div class="w-px h-5 bg-white/10 mx-0.5 shrink-0"></div>
+                                <button type="button" onclick="app.undoMoveAR()" class="studio-dock-btn" title="Undo Move" aria-label="Undo Move">
+                                    <i data-lucide="undo-2" class="w-[17px] h-[17px]"></i>
+                                </button>
+                                <button type="button" onclick="app.resetGameAR()" class="studio-dock-btn" title="Reset Board" aria-label="Reset Board">
+                                    <i data-lucide="rotate-ccw" class="w-[17px] h-[17px]"></i>
+                                </button>
+                                <button id="dock-btn-camera" type="button" onclick="app.toggleDockDrawer('camera')" class="studio-dock-btn" title="Camera Angle & Studio" aria-label="Camera Angle and Studio">
+                                    <i data-lucide="camera" class="w-[17px] h-[17px]"></i>
+                                </button>
+                                <button id="dock-btn-audio" type="button" onclick="app.audio.toggleAmbient()" class="studio-dock-btn" title="Ambient Sound" aria-label="Ambient Sound">
+                                    <i id="icon-play-pause" data-lucide="volume-x" class="w-[17px] h-[17px]"></i>
+                                    <span id="music-visualizer" class="hidden absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-[#d4af37] animate-pulse"></span>
+                                </button>
+                                <button id="btn-theme-shop" type="button" onclick="app.closeDockDrawers(); app.themeShop.open()" class="studio-dock-btn" title="3D Theme Shop" aria-label="3D Theme Shop">
+                                    <i data-lucide="palette" class="w-[17px] h-[17px]"></i>
+                                </button>
+                                <button id="btn-friends-hangout" type="button" onclick="app.closeDockDrawers(); app.friends.open()" class="studio-dock-btn" title="Friends & Hangout" aria-label="Friends and Hangout">
+                                    <i data-lucide="users" class="w-[17px] h-[17px]"></i>
+                                    <span id="hud-friends-online-badge" class="hidden absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[#d4af37] text-[#0e1015] tabular-nums text-[9px] font-bold flex items-center justify-center leading-none">0</span>
+                                </button>
+                                <button id="dock-btn-bots" type="button" onclick="app.closeDockDrawers(); app.openBotSelector('ladder')" class="studio-dock-btn" title="Bot Lab (126 Bots)" aria-label="Bot Lab">
+                                    <i data-lucide="cpu" class="w-[17px] h-[17px]"></i>
+                                </button>
+                                <button id="btn-facecam-toggle" type="button" onclick="app.facecam.toggle()" class="hidden studio-dock-btn" title="Facecam" aria-label="Toggle Facecam">
+                                    <i data-lucide="video" class="w-[17px] h-[17px]"></i>
+                                    <span id="btn-facecam-label" class="sr-only">Facecam</span>
+                                </button>
                             </div>
                         </div>
                     </div>
@@ -3102,6 +3430,7 @@
             }
             app.stopClock();
             if (app.facecam && app.facecam.active) app.facecam.stop(true);
+            if (typeof app.resetTableFlipPropsAR === 'function') app.resetTableFlipPropsAR();
             app.ar.tableFlipAnim = null;
             app.stopNewOpponentQueue(true);
             app.clearRematchState();
@@ -3179,7 +3508,7 @@
             app.ar.pmremGenerator = null; app.ar.studioEnvironment = null; app.ar.shadowPlane = null;
             app.ar.game = null; app.ar.pieceMeshes = {}; app.ar.currentLegalMoves = {}; app.ar.highlightedEnemyMeshes = [];
             app.ar.capturedMeshes = []; app.ar.capturedCount = {w:0, b:0};
-            app.ar.boardGroup = null; app.ar.tableGroup = null; app.ar.highlightGroup = null; app.ar.lastMoveGroup = null; app.ar.selectedRingMesh = null; app.ar.promoShockwaveMesh = null; app.ar.promoShockwaveAnim = null; app.ar.tableFlipAnim = null; app.ar.boardResetCancel = null; app.ar.lastMove = null;
+            app.ar.boardGroup = null; app.ar.boardSlabGroup = null; app.ar.tableGroup = null; app.ar.props = null; app.ar.highlightGroup = null; app.ar.lastMoveGroup = null; app.ar.selectedRingMesh = null; app.ar.promoShockwaveMesh = null; app.ar.promoShockwaveAnim = null; app.ar.tableFlipAnim = null; app.ar.cameraAnim = null; app.ar.boardResetCancel = null; app.ar.lastMove = null;
             app.ar.sharedMats = null; app.ar.sharedGeos = null; app.ar.sharedTextures = null; app.ar.lights = null; app.ar.rainSystem = null;
             app.ar.clockGroup = null; app.ar.hintHidden = false; app.stopClock();
         };
@@ -3411,47 +3740,117 @@
                     color: 0x262b33, roughness: 0.7, metalness: 0.08, clearcoat: 0.04, clearcoatRoughness: 0.65,
                     envMapIntensity: 0.42, bumpMap: textures.darkSquareBump, bumpScale: 0.0018
                 }),
-                // Board Frame: beveled dark walnut + brushed brass accent border
+                // Board Frame: beveled dark smoked-walnut + warm champagne gold accent border
                 woodBase: new THREE.MeshPhysicalMaterial({
-                    color: 0xffffff, map: textures.walnutWoodTex, roughness: 0.52, metalness: 0.04,
-                    clearcoat: 0.08, clearcoatRoughness: 0.5, envMapIntensity: 0.45
+                    color: 0xffffff, map: textures.walnutWoodTex, roughness: 0.62, metalness: 0.04,
+                    clearcoat: 0.05, clearcoatRoughness: 0.58, envMapIntensity: 0.38
                 }),
                 boardTrim: new THREE.MeshPhysicalMaterial({
-                    color: 0xffffff, map: textures.mahoganyWoodTex, roughness: 0.55, metalness: 0.04,
-                    clearcoat: 0.06, clearcoatRoughness: 0.52, envMapIntensity: 0.42
+                    color: 0xffffff, map: textures.mahoganyWoodTex, roughness: 0.66, metalness: 0.04,
+                    clearcoat: 0.04, clearcoatRoughness: 0.60, envMapIntensity: 0.36
                 }),
                 brassAccent: new THREE.MeshPhysicalMaterial({
-                    color: 0xc5a059, roughness: 0.38, metalness: 0.78, clearcoat: 0.16, clearcoatRoughness: 0.35,
-                    envMapIntensity: 0.62
+                    color: 0xd4af37, roughness: 0.34, metalness: 0.80, clearcoat: 0.14, clearcoatRoughness: 0.32,
+                    envMapIntensity: 0.65
                 }),
                 // Tactile PBR Pieces: brushed warm ivory/champagne marble vs satin obsidian/gunmetal
                 whitePiece: new THREE.MeshPhysicalMaterial({
-                    color: 0xf1eadb, roughness: 0.25, metalness: 0.15, clearcoat: 0.6, clearcoatRoughness: 0.15, envMapIntensity: 0.95
+                    color: 0xf1eadb, roughness: 0.25, metalness: 0.15, clearcoat: 0.58, clearcoatRoughness: 0.16, envMapIntensity: 0.92
                 }),
                 whiteCrownDetail: new THREE.MeshPhysicalMaterial({
-                    color: 0xebe2ce, roughness: 0.28, metalness: 0.18, clearcoat: 0.52, clearcoatRoughness: 0.18, envMapIntensity: 0.85
+                    color: 0xebe2ce, roughness: 0.28, metalness: 0.18, clearcoat: 0.50, clearcoatRoughness: 0.18, envMapIntensity: 0.84
                 }),
                 blackPiece: new THREE.MeshPhysicalMaterial({
-                    color: 0x16181d, roughness: 0.3, metalness: 0.65, clearcoat: 0.5, clearcoatRoughness: 0.18, envMapIntensity: 1.25
+                    color: 0x16181d, roughness: 0.30, metalness: 0.64, clearcoat: 0.48, clearcoatRoughness: 0.18, envMapIntensity: 1.22
                 }),
-                tableTop: new THREE.MeshPhysicalMaterial({ color: 0x14161b, roughness: 0.48, metalness: 0.14, clearcoat: 0.12, clearcoatRoughness: 0.45, envMapIntensity: 0.5 }),
-                tableBorder: new THREE.MeshPhysicalMaterial({ color: 0x241913, roughness: 0.54, metalness: 0.06, clearcoat: 0.06, clearcoatRoughness: 0.5, envMapIntensity: 0.42 }),
-                decorMug: new THREE.MeshPhysicalMaterial({ color: 0xddd8ce, roughness: 0.18, clearcoat: 0.6 }),
-                decorCoffee: new THREE.MeshBasicMaterial({ color: 0x1a0b00 }),
-                decorNotebook: new THREE.MeshPhysicalMaterial({ color: 0x161618, roughness: 0.75 }),
-                decorPages: new THREE.MeshPhysicalMaterial({ color: 0xf7f3e6, roughness: 0.9 }),
-                decorPen: new THREE.MeshPhysicalMaterial({ color: 0x4a4c52, roughness: 0.22, metalness: 0.8 }),
-                contactShadow: new THREE.MeshBasicMaterial({ map: textures.contactShadowTex, transparent: true, depthWrite: false, opacity: 0.54 })
+                // Sleek Matte Architectural Concrete & Dark Smoked-Oak Table Slab (glare-free roughness: 0.78)
+                tableTop: new THREE.MeshPhysicalMaterial({
+                    color: 0x191b22, map: textures.matteConcreteTex, bumpMap: textures.matteConcreteTex, bumpScale: 0.0014,
+                    roughness: 0.78, metalness: 0.05, clearcoat: 0.03, clearcoatRoughness: 0.82, envMapIntensity: 0.32
+                }),
+                tableBorder: new THREE.MeshPhysicalMaterial({
+                    color: 0x1e1916, map: textures.mahoganyWoodTex,
+                    roughness: 0.78, metalness: 0.04, clearcoat: 0.04, clearcoatRoughness: 0.78, envMapIntensity: 0.30
+                }),
+                contactShadow: new THREE.MeshBasicMaterial({ map: textures.contactShadowTex, transparent: true, depthWrite: false, opacity: 0.58 })
             };
+        }
+
+        function createMatteConcreteTexture() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 512; canvas.height = 512;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#d4d6dc';
+            ctx.fillRect(0, 0, 512, 512);
+            // Soft architectural concrete tonal clouds
+            for (let i = 0; i < 42; i++) {
+                const x = Math.random() * 512, y = Math.random() * 512;
+                const rad = 40 + Math.random() * 110;
+                const g = ctx.createRadialGradient(x, y, 2, x, y, rad);
+                const tone = Math.random() > 0.5 ? 'rgba(255,255,255,0.035)' : 'rgba(18,20,26,0.045)';
+                g.addColorStop(0, tone);
+                g.addColorStop(1, 'rgba(0,0,0,0)');
+                ctx.fillStyle = g;
+                ctx.fillRect(x - rad, y - rad, rad * 2, rad * 2);
+            }
+            // Subtle micro-grain speckles for glare-free matte concrete depth
+            for (let i = 0; i < 3200; i++) {
+                const v = 185 + Math.floor(Math.random() * 55);
+                ctx.fillStyle = `rgba(${v},${v},${v + 4},0.07)`;
+                ctx.fillRect(Math.random() * 512, Math.random() * 512, 1.5, 1.5);
+            }
+            const tex = new THREE.CanvasTexture(canvas);
+            tex.colorSpace = THREE.SRGBColorSpace;
+            tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+            tex.repeat.set(3, 2);
+            return tex;
+        }
+
+        function createArchitecturalStudioBackdropTexture() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 1024; canvas.height = 512;
+            const ctx = canvas.getContext('2d');
+
+            // Calm moody warm-charcoal & deep-slate vertical architectural cyclorama
+            const bgGrad = ctx.createLinearGradient(0, 0, 0, 512);
+            bgGrad.addColorStop(0.00, '#12151c');
+            bgGrad.addColorStop(0.28, '#1a1e28');
+            bgGrad.addColorStop(0.52, '#161820');
+            bgGrad.addColorStop(0.68, '#111318');
+            bgGrad.addColorStop(1.00, '#090a0e');
+            ctx.fillStyle = bgGrad;
+            ctx.fillRect(0, 0, 1024, 512);
+
+            // Soft overhead gallery studio skylight pool
+            const topGlow = ctx.createRadialGradient(512, 105, 18, 512, 120, 420);
+            topGlow.addColorStop(0.0, 'rgba(232, 224, 210, 0.14)');
+            topGlow.addColorStop(0.45, 'rgba(130, 148, 178, 0.06)');
+            topGlow.addColorStop(1.0, 'rgba(17, 19, 24, 0)');
+            ctx.fillStyle = topGlow;
+            ctx.fillRect(0, 0, 1024, 512);
+
+            // Subtle warm architectural horizon rim glow behind the board silhouette
+            const horizonGlow = ctx.createRadialGradient(512, 265, 10, 512, 265, 480);
+            horizonGlow.addColorStop(0.0, 'rgba(212, 175, 55, 0.06)');
+            horizonGlow.addColorStop(0.5, 'rgba(72, 82, 104, 0.05)');
+            horizonGlow.addColorStop(1.0, 'rgba(17, 19, 24, 0)');
+            ctx.fillStyle = horizonGlow;
+            ctx.fillRect(0, 0, 1024, 512);
+
+            const tex = new THREE.CanvasTexture(canvas);
+            tex.colorSpace = THREE.SRGBColorSpace;
+            tex.mapping = THREE.EquirectangularReflectionMapping;
+            return tex;
         }
 
         function initSharedARAssets() {
             const lightSquareBump = createProceduralSquareTexture(true);
             const darkSquareBump = createProceduralSquareTexture(false);
-            const walnutWoodTex = createWoodGrainColorTexture('#3f2618', '#29170d', '#543522');
-            const mahoganyWoodTex = createWoodGrainColorTexture('#2b1910', '#1b0f09', '#3d2518');
+            const walnutWoodTex = createWoodGrainColorTexture('#362217', '#23150d', '#493020');
+            const mahoganyWoodTex = createWoodGrainColorTexture('#251812', '#170e0a', '#352218');
+            const matteConcreteTex = createMatteConcreteTexture();
             const contactShadowTex = createContactShadowTexture();
-            app.ar.sharedTextures = { lightSquareBump, darkSquareBump, walnutWoodTex, mahoganyWoodTex, contactShadowTex };
+            app.ar.sharedTextures = { lightSquareBump, darkSquareBump, walnutWoodTex, mahoganyWoodTex, matteConcreteTex, contactShadowTex };
 
             app.ar.sharedMats = createArenaMaterials(app.ar.sharedTextures);
             Object.entries(app.ar.sharedMats).forEach(([key, mat]) => {
@@ -3601,8 +4000,13 @@
             app.ar.fpsMonitor = { lastTime: 0, warmupFrames: 30, sampleFrames: 0, sampleMs: 0 };
             initSharedARAssets();
             app.ar.game = new window.Chess(); app.ar.pieceMeshes = {}; app.ar.capturedMeshes = []; app.ar.currentLegalMoves = {}; app.ar.highlightedEnemyMeshes = []; app.ar.selectedSquare = null; app.ar.isAnimating = false;
-            app.ar.scene = new THREE.Scene(); app.ar.scene.background = new THREE.Color(0x0a0a0a);
-            app.ar.camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 100); app.ar.camera.position.set(0, 0.6, 1.2);
+            app.ar.scene = new THREE.Scene();
+            app.ar.scene.background = new THREE.Color(0x111318);
+            // Soft volumetric-style architectural vignette fog
+            app.ar.scene.fog = new THREE.FogExp2(0x111318, 0.035);
+            app.ar.camera = new THREE.PerspectiveCamera(48, window.innerWidth / window.innerHeight, 0.1, 100);
+            const _initScale = (window.innerWidth / window.innerHeight) < 0.85 ? Math.min(1.65, 0.88 / Math.max(0.45, window.innerWidth / window.innerHeight)) : 1;
+            app.ar.camera.position.set(0, 0.62 * _initScale, 1.24 * _initScale);
             app.ar.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
             app.ar.renderer.setClearColor(0x000000, 0);
             const isDesktop = window.innerWidth > 1024;
@@ -3634,14 +4038,19 @@
             app.ar.composer.addPass(app.ar.fxaaPass);
             app.ar.pmremGenerator = new THREE.PMREMGenerator(app.ar.renderer); app.ar.pmremGenerator.compileEquirectangularShader();
             app.ar.studioEnvironment = app.ar.pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
-            app.ar.envCache['studio'] = { envMap: app.ar.studioEnvironment, background: new THREE.Color(0x0a0a0a) };
+            const studioBackdrop = createArchitecturalStudioBackdropTexture();
+            app.ar.envCache['studio'] = { envMap: app.ar.studioEnvironment, background: studioBackdrop };
             app.ar.scene.environment = app.ar.studioEnvironment;
+            app.ar.scene.background = studioBackdrop;
 
             app.ar.lights = setupStudioLightingAR(app.ar.scene);
 
             app.ar.controls = new OrbitControls(app.ar.camera, app.ar.renderer.domElement);
-            app.ar.controls.enableDamping = true; app.ar.controls.dampingFactor = 0.06; app.ar.controls.maxPolarAngle = Math.PI / 2 - 0.01; app.ar.controls.minDistance = 0.35; app.ar.controls.maxDistance = 2.6; app.ar.controls.target.set(0, 0.04, 0);
-            app.ar.controls.addEventListener('start', hideSwipeHint);
+            app.ar.controls.enableDamping = true; app.ar.controls.dampingFactor = 0.06; app.ar.controls.maxPolarAngle = Math.PI / 2 - 0.01; app.ar.controls.minDistance = 0.35; app.ar.controls.maxDistance = 2.6; app.ar.controls.target.set(0, 0.03, 0);
+            app.ar.controls.addEventListener('start', () => {
+                hideSwipeHint();
+                app.ar.cameraAnim = null;
+            });
 
             setupPhotorealisticTableAR();
             setupBoardAR();
@@ -3657,7 +4066,7 @@
             if (initialThemeId && initialThemeId !== 'classic_studio' && app.themeShop) {
                 app.themeShop.applyTheme3D(initialThemeId, true);
             } else {
-                app.changeLocation(getEl('location-select').value || 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/greenwich_park_02_1k.hdr');
+                app.changeLocation(getEl('location-select')?.value || 'studio');
                 app.updateConditions();
             }
             requestShadowUpdate();
@@ -3705,7 +4114,7 @@
             app.ar.currentSceneUrl = url; if (app.audio.isAmbientPlaying) app.audio.updateAmbientForScene(url);
             if (!app.ar.scene) return;
             if (url === 'webcam') {
-                app.startARCamera(); app.ar.scene.background = null; app.ar.scene.environment = app.ar.studioEnvironment;
+                app.startARCamera(); app.ar.scene.background = null; app.ar.scene.fog = null; app.ar.scene.environment = app.ar.studioEnvironment;
                 if (app.ar.tableGroup) app.ar.tableGroup.visible = false;
                 if (app.ar.shadowPlane) app.ar.shadowPlane.visible = true;
                 requestShadowUpdate();
@@ -3716,12 +4125,13 @@
             if (app.ar.shadowPlane) app.ar.shadowPlane.visible = false;
 
             const cacheKey = (!url || url === 'studio') ? 'studio' : url;
+            app.ar.scene.fog = cacheKey === 'studio' ? new THREE.FogExp2(0x111318, 0.035) : null;
             if (app.ar.envCache && app.ar.envCache[cacheKey]) {
                 const cached = app.ar.envCache[cacheKey];
                 app.ar.scene.background = cached.background;
                 app.ar.scene.environment = cached.envMap;
                 requestShadowUpdate();
-                app.updateGameStatusAR(cacheKey === 'studio' ? "Studio Loaded" : "Location Secured");
+                app.updateGameStatusAR();
                 return;
             }
 
@@ -3749,10 +4159,13 @@
         function setupPhotorealisticTableAR() {
             app.ar.tableGroup = new THREE.Group();
             // Top surface of the unified tabletop sits flush at world y = -0.037 (directly under board base)
-            app.ar.tableGroup.position.y = -0.037;
+            app.ar.tableSurfaceY = -0.037;
+            app.ar.tableGroup.position.y = app.ar.tableSurfaceY;
 
             // Beveled dark wood outer frame + wider/thicker dark slate center desk slab
             const deskW = 2.6, deskD = 1.85, deskH = 0.085, bevel = 0.018;
+            app.ar.tableHalfWidth = deskW / 2;
+            app.ar.tableHalfDepth = deskD / 2;
             const frameShape = new THREE.Shape();
             const hw = deskW / 2, hd = deskD / 2, r = 0.08;
             frameShape.moveTo(-hw + r, -hd);
@@ -3786,7 +4199,7 @@
             tableTop.receiveShadow = true;
             tableTop.castShadow = false;
 
-            const pedestalMat = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.45, metalness: 0.55 });
+            const pedestalMat = new THREE.MeshStandardMaterial({ color: 0x111318, roughness: 0.72, metalness: 0.25 });
             const pedestalGeo = new THREE.CylinderGeometry(0.18, 0.34, 1.95, 24);
             const pedestal = new THREE.Mesh(pedestalGeo, pedestalMat);
             pedestal.position.y = -0.015 - deskH - 0.975;
@@ -3798,84 +4211,8 @@
             base.castShadow = false;
             base.receiveShadow = true;
 
-            // Decor items resting flush on tabletop (y = 0 in tableGroup local space)
-            const mugGroup = new THREE.Group();
-            const mugBody = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.056, 0.12, 32), app.ar.sharedMats.decorMug);
-            const coffee = new THREE.Mesh(new THREE.CylinderGeometry(0.054, 0.054, 0.105, 32), app.ar.sharedMats.decorCoffee);
-            coffee.position.y = 0.01;
-            const handle = new THREE.Mesh(new THREE.TorusGeometry(0.03, 0.011, 16, 32), app.ar.sharedMats.decorMug);
-            handle.position.x = 0.06; handle.rotation.z = Math.PI / 2;
-            mugGroup.add(mugBody, coffee, handle);
-            mugGroup.position.set(0.82, 0.06, 0.38);
-            mugGroup.rotation.y = -Math.PI / 4;
-            mugGroup.children.forEach(c => { c.castShadow = true; c.receiveShadow = true; });
-            app.ar.tableGroup.add(mugGroup);
-
-            const noteGroup = new THREE.Group();
-            const notebookGeo = new THREE.BoxGeometry(0.25, 0.02, 0.35);
-            const mats = app.ar.sharedMats;
-            const notebook = new THREE.Mesh(notebookGeo, [mats.decorNotebook, mats.decorNotebook, mats.decorPages, mats.decorNotebook, mats.decorPages, mats.decorPages]);
-            notebook.position.y = 0.01; notebook.castShadow = true; notebook.receiveShadow = true;
-            const penGeo = new THREE.CylinderGeometry(0.006, 0.006, 0.16, 16);
-            const pen = new THREE.Mesh(penGeo, mats.decorPen);
-            pen.rotation.z = Math.PI / 2; pen.position.set(0.0, 0.025, 0.05); pen.rotation.y = Math.PI / 6; pen.castShadow = true; pen.receiveShadow = true;
-            noteGroup.add(notebook, pen);
-            noteGroup.position.set(-0.78, 0, -0.42);
-            noteGroup.rotation.y = Math.PI / 8;
-            app.ar.tableGroup.add(noteGroup);
-
-            // Premium PRO Laptop sitting flush on tabletop (y = 0)
-            const laptopGroup = new THREE.Group();
-            const silverMat = new THREE.MeshPhysicalMaterial({ color: 0xc2c6cc, metalness: 0.78, roughness: 0.24, clearcoat: 0.12 });
-            const blackMat = new THREE.MeshPhysicalMaterial({ color: 0x111111, metalness: 0.5, roughness: 0.8 });
-
-            const laptopBase = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.015, 0.25), silverMat);
-            laptopBase.position.y = 0.0075;
-            laptopBase.castShadow = true; laptopBase.receiveShadow = true;
-            laptopGroup.add(laptopBase);
-
-            const kb = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.016, 0.12), blackMat);
-            kb.position.set(0, 0.008, -0.04);
-            laptopGroup.add(kb);
-
-            const lidGroup = new THREE.Group();
-            lidGroup.position.set(0, 0.015, -0.125);
-            lidGroup.rotation.x = -Math.PI / 8;
-
-            const lid = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.25, 0.01), silverMat);
-            lid.position.set(0, 0.125, 0.005);
-            lid.castShadow = true; lid.receiveShadow = true;
-            lidGroup.add(lid);
-
-            const canvas = document.createElement('canvas');
-            canvas.width = 512; canvas.height = 384;
-            const ctx = canvas.getContext('2d');
-            ctx.fillStyle = '#0a0a0a'; ctx.fillRect(0, 0, 512, 384);
-            const gradient = ctx.createLinearGradient(0, 0, 512, 0);
-            gradient.addColorStop(0, '#facc15'); gradient.addColorStop(1, '#ca8a04');
-            ctx.fillStyle = gradient; ctx.font = '900 34px sans-serif'; ctx.textAlign = 'center';
-            ctx.fillText(APP_CONFIG.appName.toUpperCase(), 256, 60);
-            ctx.fillStyle = '#444'; ctx.fillRect(50, 80, 412, 2);
-            ctx.textAlign = 'left'; ctx.font = 'bold 23px sans-serif';
-            const features = ["• Free Ranked ELO", "• Local Chess Radar", "• ~1 km Area Privacy", "• In-Person Clock", "• 3D & 2D Boards"];
-            features.forEach((feat, i) => {
-                ctx.fillStyle = '#facc15'; ctx.fillText(feat.split(' ')[0], 68, 140 + i * 44);
-                ctx.fillStyle = '#ffffff'; ctx.fillText(feat.substring(2), 96, 140 + i * 44);
-            });
-            ctx.fillStyle = '#facc15'; ctx.textAlign = 'center'; ctx.font = 'bold 20px sans-serif';
-            ctx.fillText('Find Chess Near You', 256, 352);
-
-            const screenTexture = new THREE.CanvasTexture(canvas);
-            screenTexture.colorSpace = THREE.SRGBColorSpace;
-            const screenMat = new THREE.MeshBasicMaterial({ map: screenTexture });
-            const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.33, 0.23), screenMat);
-            screen.position.set(0, 0.125, 0.011);
-            lidGroup.add(screen);
-
-            laptopGroup.add(lidGroup);
-            laptopGroup.position.set(0.84, 0, -0.36);
-            laptopGroup.rotation.y = -Math.PI / 4;
-            app.ar.tableGroup.add(laptopGroup);
+            // Clean architectural slab: zero distracting desk clutter (no laptop, mug, or notepad)
+            app.ar.props = null;
 
             app.ar.tableGroup.add(tableBorder, tableTop, pedestal, base);
             app.ar.scene.add(app.ar.tableGroup);
@@ -3883,6 +4220,9 @@
 
         function setupBoardAR() {
             app.ar.boardGroup = new THREE.Group(); app.ar.scene.add(app.ar.boardGroup);
+            // Separate physical chessboard slab (squares + walnut/brass frame) so it can hop/tilt independently of pieces during Table Flip
+            app.ar.boardSlabGroup = new THREE.Group();
+            app.ar.boardGroup.add(app.ar.boardSlabGroup);
             app.ar.lastMoveGroup = new THREE.Group(); app.ar.boardGroup.add(app.ar.lastMoveGroup);
             app.ar.highlightGroup = new THREE.Group(); app.ar.boardGroup.add(app.ar.highlightGroup);
             // Mechanic #1: Single reused gold promotion shockwave ring in highlightGroup (never re-created per frame)
@@ -3924,7 +4264,7 @@
                     square.receiveShadow = true; square.castShadow = false;
                     square.userData = { square: sqName, isBoardSquare: true };
                     const pos = getPositionFromSquareAR(sqName);
-                    square.position.set(pos.x, 0, pos.z); app.ar.boardGroup.add(square);
+                    square.position.set(pos.x, 0, pos.z); app.ar.boardSlabGroup.add(square);
                 }
             }
 
@@ -3944,14 +4284,14 @@
                 bar.position.set(b.x, brassY, b.z);
                 bar.castShadow = false;
                 bar.receiveShadow = true;
-                app.ar.boardGroup.add(bar);
+                app.ar.boardSlabGroup.add(bar);
             });
 
             // Stepped, non-overlapping beveled dark walnut frame: lower plinth (-0.037 to -0.022) + upper walnut deck (-0.022 to -0.0075)
             const trimGeo = new THREE.BoxGeometry(app.ar.squareSize * 11.24, 0.015, app.ar.squareSize * 8.84);
-            const trim = new THREE.Mesh(trimGeo, app.ar.sharedMats.boardTrim); trim.position.y = -0.0295; trim.castShadow = false; trim.receiveShadow = true; app.ar.boardGroup.add(trim);
+            const trim = new THREE.Mesh(trimGeo, app.ar.sharedMats.boardTrim); trim.position.y = -0.0295; trim.castShadow = false; trim.receiveShadow = true; app.ar.boardSlabGroup.add(trim);
             const baseGeo = new THREE.BoxGeometry(app.ar.squareSize * 11.0, 0.0145, app.ar.squareSize * 8.6);
-            const base = new THREE.Mesh(baseGeo, app.ar.sharedMats.woodBase); base.position.y = -0.01475; base.castShadow = false; base.receiveShadow = true; app.ar.boardGroup.add(base);
+            const base = new THREE.Mesh(baseGeo, app.ar.sharedMats.woodBase); base.position.y = -0.01475; base.castShadow = false; base.receiveShadow = true; app.ar.boardSlabGroup.add(base);
 
             // Subtle outer brushed brass rim reveal around the walnut deck edge
             const outerBrassGeo = new THREE.BoxGeometry(app.ar.squareSize * 11.06, 0.003, app.ar.squareSize * 8.66);
@@ -3959,7 +4299,7 @@
             outerBrass.position.y = -0.0205;
             outerBrass.castShadow = false;
             outerBrass.receiveShadow = true;
-            app.ar.boardGroup.add(outerBrass);
+            app.ar.boardSlabGroup.add(outerBrass);
 
             // Webcam-AR-only shadow catcher (hidden when unified tabletop is visible to eliminate any floating strip)
             app.ar.shadowPlane = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 1.2), new THREE.ShadowMaterial({ opacity: 0.65, transparent: true }));
@@ -3980,8 +4320,8 @@
             // Clock housing height is 0.08 -> centered at y = 0.003 so bottom rests flush on tabletop at y = -0.037
             app.ar.clockGroup.position.set(-0.68, 0.003, 0);
 
-            // Base housing
-            const baseMat = new THREE.MeshPhysicalMaterial({ color: 0x141416, roughness: 0.65, clearcoat: 0.25 });
+            // Matte obsidian clock housing matching architectural studio
+            const baseMat = new THREE.MeshPhysicalMaterial({ color: 0x16181f, roughness: 0.72, metalness: 0.14, clearcoat: 0.08, envMapIntensity: 0.35 });
             const baseGeo = new THREE.BoxGeometry(0.16, 0.08, 0.24); // Longer on Z to face both players
             const base = new THREE.Mesh(baseGeo, baseMat);
             base.castShadow = true; base.receiveShadow = true;
@@ -4043,6 +4383,7 @@
             contactDecal.castShadow = false;
             contactDecal.receiveShadow = false;
             contactDecal.raycast = () => {};
+            contactDecal.userData = { isContactDecal: true };
             group.add(contactDecal);
 
             switch (type) {
@@ -4152,11 +4493,7 @@
 
         function syncBoardToGameAR() {
             if (!app.ar.boardGroup || !app.ar.game) return;
-            app.ar.tableFlipAnim = null;
-            if (app.ar.boardGroup) {
-                app.ar.boardGroup.rotation.set(0, 0, 0);
-                app.ar.boardGroup.position.set(0, 0, 0);
-            }
+            if (typeof app.resetTableFlipPropsAR === 'function') app.resetTableFlipPropsAR();
             clearHighlightsAR();
             // Clean up main board
             for (let sq in app.ar.pieceMeshes) app.ar.boardGroup.remove(app.ar.pieceMeshes[sq]);
@@ -4199,11 +4536,14 @@
         app.updateGameStatusAR = (text) => {
             const badge = getEl('ar-game-status');
             if(badge) {
-                if(text) badge.innerHTML = text;
+                if(text) badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-[#d4af37] shrink-0"></span><span>${app.clean(text)}</span>`;
                 else if (app.ar.game) {
-                    const color = app.ar.game.turn() === 'w' ? "White" : "Black"; let stateText = `${color}'s Turn`;
-                    if(app.ar.game.in_check()) stateText += ' (Check)'; if(app.ar.game.in_checkmate()) stateText = `Checkmate! ${color} Lost`;
-                    badge.innerHTML = `<span class="w-2 sm:w-2.5 h-2 sm:h-2.5 rounded-full ${app.ar.game.turn() === 'w' ? 'bg-white' : 'bg-neutral-900'} mr-2 sm:mr-3 shadow-[0_0_10px_rgba(255,255,255,0.8)] animate-pulse border border-neutral-500"></span> ${stateText}`;
+                    const isWhiteTurn = app.ar.game.turn() === 'w';
+                    const color = isWhiteTurn ? "White" : "Black";
+                    let stateText = `${color}'s Turn`;
+                    if(app.ar.game.in_check()) stateText += ' · Check';
+                    if(app.ar.game.in_checkmate()) stateText = `Checkmate · ${isWhiteTurn ? 'Black' : 'White'} Wins`;
+                    badge.innerHTML = `<span class="w-2 h-2 rounded-full ${isWhiteTurn ? 'bg-[#f1eadb] shadow-[0_0_8px_rgba(241,234,219,0.7)]' : 'bg-[#d4af37] shadow-[0_0_8px_rgba(212,175,55,0.75)]'} shrink-0"></span><span>${stateText}</span>`;
                 }
             }
         };
@@ -4213,9 +4553,12 @@
         function onPointerDownAR(event) {
             app.audio.init();
             pointerDownPos = { x: event.clientX, y: event.clientY, t: performance.now() };
-            // Close quick chat menu if click anywhere else
+            // Close quick chat menu & dock drawers if clicking onto the 3D canvas
             if (state.quickChatOpen && !event.target.closest('#quick-chat-menu') && !event.target.closest('#btn-quick-chat')) {
                 app.toggleQuickChat();
+            }
+            if (!event.target.closest('.studio-drawer') && !event.target.closest('#studio-bottom-dock')) {
+                app.closeDockDrawers();
             }
         }
 
@@ -4802,10 +5145,82 @@
             }, 1500);
         };
 
+        app.closeDockDrawers = () => {
+            ['play', 'camera'].forEach(name => {
+                const drawer = getEl(`dock-drawer-${name}`);
+                const btn = getEl(`dock-btn-${name}`);
+                if (drawer) drawer.classList.remove('is-open');
+                if (btn && name !== 'play') btn.classList.remove('is-active');
+            });
+        };
+
+        app.toggleDockDrawer = (name) => {
+            const target = getEl(`dock-drawer-${name}`);
+            if (!target) return;
+            const willOpen = !target.classList.contains('is-open');
+            app.closeDockDrawers();
+            if (willOpen) {
+                target.classList.add('is-open');
+                const btn = getEl(`dock-btn-${name}`);
+                if (btn && name !== 'play') btn.classList.add('is-active');
+                if (name === 'camera') app.syncCameraPresetUI();
+                renderIcons();
+            }
+        };
+
+        app.syncCameraPresetUI = () => {
+            const active = app.ar.cameraPreset || 'classic';
+            document.querySelectorAll('.cam-preset-btn').forEach(btn => {
+                const match = btn.dataset.camPreset === active;
+                btn.classList.toggle('border-[#d4af37]/50', match);
+                btn.classList.toggle('text-[#d4af37]', match);
+                btn.classList.toggle('bg-[#d4af37]/15', match);
+            });
+        };
+
+        function getResponsiveCameraScale() {
+            const aspect = (window.innerWidth || 1) / (window.innerHeight || 1);
+            return aspect < 0.85 ? Math.min(1.65, 0.88 / Math.max(0.45, aspect)) : 1;
+        }
+
+        app.setCameraPreset = (preset = 'classic') => {
+            if (!app.ar.camera || !app.ar.controls) return;
+            app.ar.cameraPreset = preset;
+            const flipZ = (state.activeGame && state.activeGame.myColor === 'b') ? -1 : 1;
+            const s = getResponsiveCameraScale();
+            const presets = {
+                classic:   { pos: new THREE.Vector3(0, 0.62 * s, 1.24 * s * flipZ), target: new THREE.Vector3(0, 0.03, 0) },
+                broadcast: { pos: new THREE.Vector3(0, 0.38 * s, 1.32 * s * flipZ), target: new THREE.Vector3(0, 0.05, 0) },
+                top:       { pos: new THREE.Vector3(0, 1.38 * s, 0.22 * s * flipZ), target: new THREE.Vector3(0, 0.0, 0) },
+                cinematic: { pos: new THREE.Vector3(0.82 * s * flipZ, 0.56 * s, 1.05 * s * flipZ), target: new THREE.Vector3(0, 0.03, 0) }
+            };
+            const chosen = presets[preset] || presets.classic;
+            const reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+            if (reducedMotion) {
+                app.ar.camera.position.copy(chosen.pos);
+                app.ar.controls.target.copy(chosen.target);
+                app.ar.controls.update();
+                app.ar.cameraAnim = null;
+            } else {
+                app.ar.cameraAnim = {
+                    startTime: performance.now(),
+                    duration: 520,
+                    startPos: app.ar.camera.position.clone(),
+                    endPos: chosen.pos,
+                    startTarget: app.ar.controls.target.clone(),
+                    endTarget: chosen.target
+                };
+            }
+            hideSwipeHint();
+            app.syncCameraPresetUI();
+        };
+
         app.setupBoardForColor = (color) => {
             if (!app.ar.camera || !app.ar.controls) return;
-            if (color === 'b') { app.ar.camera.position.set(0, 0.6, -1.2); app.ar.controls.target.set(0, 0.05, 0); }
-            else { app.ar.camera.position.set(0, 0.6, 1.2); app.ar.controls.target.set(0, 0.05, 0); }
+            app.ar.cameraAnim = null;
+            const s = getResponsiveCameraScale();
+            if (color === 'b') { app.ar.camera.position.set(0, 0.62 * s, -1.24 * s); app.ar.controls.target.set(0, 0.03, 0); }
+            else { app.ar.camera.position.set(0, 0.62 * s, 1.24 * s); app.ar.controls.target.set(0, 0.03, 0); }
             app.ar.controls.update();
             app.updateClockUI(); // refresh orientation colors
         };
@@ -5054,6 +5469,21 @@
                 fpsMon.lastTime = now;
             }
 
+            // Smooth cubic-bezier(0.22, 1, 0.36, 1) camera preset transition
+            if (app.ar.cameraAnim && app.ar.camera && app.ar.controls) {
+                const ca = app.ar.cameraAnim;
+                const rawT = Math.min(1, (performance.now() - ca.startTime) / ca.duration);
+                // Fast out / silky settle approximating cubic-bezier(0.22, 1, 0.36, 1)
+                const ease = 1 - Math.pow(1 - rawT, 3.6);
+                app.ar.camera.position.lerpVectors(ca.startPos, ca.endPos, ease);
+                app.ar.controls.target.lerpVectors(ca.startTarget, ca.endTarget, ease);
+                if (rawT >= 1) {
+                    app.ar.camera.position.copy(ca.endPos);
+                    app.ar.controls.target.copy(ca.endTarget);
+                    app.ar.cameraAnim = null;
+                }
+            }
+
             if(app.ar.controls) app.ar.controls.update();
 
             // Gentle breathing glow on selected piece emissive ring
@@ -5107,8 +5537,104 @@
         }
 
         // ==========================================
-        // TABLE FLIP PHYSICS (3D PIECE SCATTER)
+        // TABLE FLIP PHYSICS (HEAVY MULTI-PROP SLAM + ZERO-CLIP COLLISIONS)
         // ==========================================
+        const _flipMat4 = new THREE.Matrix4();
+        const PIECE_COLLIDER_SPECS = {
+            p: { h: 0.118, r: 0.042, mass: 0.90 },
+            r: { h: 0.130, r: 0.043, mass: 1.05 },
+            n: { h: 0.148, r: 0.045, mass: 1.00 },
+            b: { h: 0.156, r: 0.044, mass: 1.00 },
+            q: { h: 0.174, r: 0.045, mass: 1.12 },
+            k: { h: 0.220, r: 0.048, mass: 1.18 }
+        };
+
+        // Exact lowest world-Y offset relative to mesh.position.y for any rotated cylinder or box prop (zero clipping at any angle)
+        function computeBodyMinOffsetY(body) {
+            body.mesh.updateMatrix();
+            _flipMat4.makeRotationFromQuaternion(body.mesh.quaternion);
+            const e = _flipMat4.elements;
+            // Column-major Matrix4: local X/Y/Z axes' world-Y components are e[1], e[5], e[9]
+            const ux = e[1], uy = e[5], uz = e[9];
+
+            if (body.shape === 'piece') {
+                // Cylinder spanning local y in [0, h] with radius r
+                const radialDrop = body.r * Math.sqrt(Math.max(0, 1 - uy * uy));
+                return Math.min(0, uy * body.h) - radialDrop;
+            }
+            if (body.shape === 'mug') {
+                // Centered cylinder spanning [-h/2, +h/2] with radius r + handle extension at (+0.09, 0, 0)
+                const radialDrop = body.r * Math.sqrt(Math.max(0, 1 - uy * uy));
+                const cylMin = -Math.abs(uy) * (body.h * 0.5) - radialDrop;
+                const handleMin = ux * 0.09 - 0.032;
+                return Math.min(cylMin, handleMin);
+            }
+            if (body.shape === 'laptop') {
+                // Base slab box + open screen lid top edge
+                const baseMin = (uy * body.cy) - (Math.abs(ux) * body.hx + Math.abs(uy) * body.hy + Math.abs(uz) * body.hz);
+                const lidTopMin = (uy * 0.245 - uz * 0.22) - Math.abs(ux) * 0.175;
+                return Math.min(baseMin, lidTopMin);
+            }
+            if (body.shape === 'clock') {
+                // Clock box housing + top plunger buttons at (0, 0.07, ±0.06)
+                const boxMin = (uy * body.cy) - (Math.abs(ux) * body.hx + Math.abs(uy) * body.hy + Math.abs(uz) * body.hz);
+                const btnMin = uy * 0.07 - Math.abs(uz) * 0.06 - 0.02;
+                return Math.min(boxMin, btnMin);
+            }
+            // Oriented bounding box (board slab, notebook)
+            return (ux * (body.cx || 0) + uy * (body.cy || 0) + uz * (body.cz || 0))
+                - (Math.abs(ux) * body.hx + Math.abs(uy) * body.hy + Math.abs(uz) * body.hz);
+        }
+
+        function releaseTableFlipCameraPunch(anim) {
+            if (!anim || !anim.appliedCamPunch) return;
+            const p = anim.appliedCamPunch;
+            if (app.ar.camera) {
+                app.ar.camera.position.x -= p.x;
+                app.ar.camera.position.y -= p.y;
+                app.ar.camera.position.z -= p.z;
+            }
+            if (app.ar.controls) {
+                app.ar.controls.target.y -= p.ty;
+            }
+            p.x = p.y = p.z = p.ty = 0;
+        }
+
+        app.resetTableFlipPropsAR = () => {
+            if (app.ar.tableFlipAnim) {
+                releaseTableFlipCameraPunch(app.ar.tableFlipAnim);
+                app.ar.tableFlipAnim.active = false;
+                app.ar.tableFlipAnim = null;
+            }
+            const flipBar = getEl('post-flip-rematch-bar');
+            if (flipBar) flipBar.classList.add('hidden');
+            if (app.ar.boardGroup) {
+                app.ar.boardGroup.position.set(0, 0, 0);
+                app.ar.boardGroup.rotation.set(0, 0, 0);
+            }
+            if (app.ar.boardSlabGroup) {
+                app.ar.boardSlabGroup.position.set(0, 0, 0);
+                app.ar.boardSlabGroup.rotation.set(0, 0, 0);
+                app.ar.boardSlabGroup.visible = true;
+            }
+            if (app.ar.clockGroup) {
+                app.ar.clockGroup.position.set(-0.68, 0.003, 0);
+                app.ar.clockGroup.rotation.set(0, 0, 0);
+                app.ar.clockGroup.visible = true;
+            }
+            if (app.ar.props) {
+                ['mug', 'notebook', 'laptop'].forEach(key => {
+                    const entry = app.ar.props[key];
+                    if (entry && entry.mesh) {
+                        entry.mesh.position.set(entry.restPos.x, entry.restPos.y, entry.restPos.z);
+                        entry.mesh.rotation.set(entry.restRot.x, entry.restRot.y, entry.restRot.z);
+                        entry.mesh.visible = true;
+                    }
+                });
+            }
+            requestShadowUpdate();
+        };
+
         app.triggerTableFlip = () => {
             if (!app.ar.boardGroup) return;
             if (app.ar.tableFlipAnim && app.ar.tableFlipAnim.active) return;
@@ -5117,40 +5643,214 @@
             updateLastMoveHighlightsAR(null, null);
             if (app.audio && app.audio.playTableFlip) app.audio.playTableFlip();
 
+            const tableSurfaceY = typeof app.ar.tableSurfaceY === 'number' ? app.ar.tableSurfaceY : -0.037;
+            const tableHalfW = app.ar.tableHalfWidth || 1.3;
+            const tableHalfD = app.ar.tableHalfDepth || 0.925;
+            const bodies = [];
+
+            // 1. Chess pieces (lightweight, high-energy scatter across tabletop & off the edges)
             const allPieces = [
                 ...Object.values(app.ar.pieceMeshes || {}),
                 ...(app.ar.capturedMeshes || [])
             ].filter(Boolean);
 
-            const particles = allPieces.map(mesh => {
-                const dirX = mesh.position.x + (Math.random() - 0.5) * 0.12;
-                const dirZ = mesh.position.z + (Math.random() - 0.5) * 0.12;
-                const radialLen = Math.hypot(dirX, dirZ) || 0.1;
-                const outward = 0.55 + Math.random() * 0.95;
-                return {
+            allPieces.forEach(mesh => {
+                // Hide flat contact shadow decal while piece is airborne/tumbled
+                mesh.children.forEach(c => {
+                    if (c.userData && c.userData.isContactDecal) c.visible = false;
+                });
+                const spec = PIECE_COLLIDER_SPECS[mesh.userData?.type] || PIECE_COLLIDER_SPECS.p;
+                const dirX = mesh.position.x + (Math.random() - 0.5) * 0.16;
+                const dirZ = mesh.position.z + (Math.random() - 0.5) * 0.16;
+                const radialLen = Math.hypot(dirX, dirZ) || 0.12;
+                // Calibrated horizontal scatter: ~60% bounce and settle visibly across the tabletop, ~40% bounce off the edges
+                const outward = (0.35 + Math.random() * 1.25) / spec.mass;
+                const vy = (9.2 + Math.random() * 6.4) / Math.sqrt(spec.mass); // 9–16 range scaled by mass
+                bodies.push({
+                    kind: 'piece',
+                    shape: 'piece',
+                    soundMat: 'piece',
                     mesh,
-                    vx: (dirX / radialLen) * outward + (Math.random() - 0.5) * 0.4,
-                    vy: 1.05 + Math.random() * 1.15,
-                    vz: (dirZ / radialLen) * outward + (Math.random() - 0.5) * 0.4,
-                    rx: (Math.random() - 0.5) * 14,
-                    ry: (Math.random() - 0.5) * 10,
-                    rz: (Math.random() - 0.5) * 14,
+                    parentOffsetY: 0, // child of boardGroup (world y = 0)
+                    h: spec.h,
+                    r: spec.r,
+                    vx: (dirX / radialLen) * outward + (Math.random() - 0.5) * 0.38,
+                    vy,
+                    vz: (dirZ / radialLen) * outward - 0.12 + (Math.random() - 0.5) * 0.38,
+                    rx: (Math.random() - 0.5) * 20,
+                    ry: (Math.random() - 0.5) * 14,
+                    rz: (Math.random() - 0.5) * 20,
+                    restitution: 0.34,
+                    friction: 0.72,
+                    levelOnBounce: false,
+                    bounces: 0,
+                    settled: false
+                });
+            });
+
+            // 2. Heavy chessboard slab (wood base + walnut/brass frame + 64 tiles): hops ~0.6 units, tilts, slams back askew
+            let boardSlabBody = null;
+            if (app.ar.boardSlabGroup) {
+                const sq = app.ar.squareSize || 0.1;
+                boardSlabBody = {
+                    kind: 'board',
+                    shape: 'box',
+                    soundMat: 'board',
+                    mesh: app.ar.boardSlabGroup,
+                    parentOffsetY: 0,
+                    cx: 0, cy: -0.01475, cz: 0,
+                    hx: sq * 5.62, hy: 0.02225, hz: sq * 4.42,
+                    vx: (Math.random() - 0.5) * 0.32,
+                    vy: 6.75, // sqrt(2 * 38 * 0.60) ≈ 6.75 -> crisp ~0.60 unit hop
+                    vz: -0.22 - Math.random() * 0.22,
+                    rx: -2.1 - Math.random() * 0.9,
+                    ry: (Math.random() < 0.5 ? -1 : 1) * (0.45 + Math.random() * 0.55),
+                    rz: (Math.random() - 0.5) * 1.45,
+                    restitution: 0.22,
+                    friction: 0.55,
+                    levelOnBounce: true,
+                    stayOnTable: true,
                     bounces: 0,
                     settled: false
                 };
-            });
+                bodies.push(boardSlabBody);
+            }
 
+            // 3. Physical chess clock (medium-light housing -> hops, bounces on left desk or tips near edge)
+            if (app.ar.clockGroup) {
+                bodies.push({
+                    kind: 'clock',
+                    shape: 'clock',
+                    soundMat: 'metal',
+                    mesh: app.ar.clockGroup,
+                    parentOffsetY: 0,
+                    cx: 0, cy: 0, cz: 0,
+                    hx: 0.08, hy: 0.04, hz: 0.12,
+                    vx: -0.28 - Math.random() * 0.32,
+                    vy: 9.2 + Math.random() * 2.2,
+                    vz: (Math.random() - 0.5) * 0.55,
+                    rx: (Math.random() - 0.5) * 11,
+                    ry: (Math.random() - 0.5) * 9,
+                    rz: 4.5 + Math.random() * 5.5,
+                    restitution: 0.30,
+                    friction: 0.65,
+                    levelOnBounce: false,
+                    bounces: 0,
+                    settled: false
+                });
+            }
+
+            // 4. Coffee mug (light ceramic, flies high & spins fast; lands tumbled on right side of desk or rolls off)
+            if (app.ar.props && app.ar.props.mug && app.ar.props.mug.mesh) {
+                bodies.push({
+                    kind: 'mug',
+                    shape: 'mug',
+                    soundMat: 'mug',
+                    mesh: app.ar.props.mug.mesh,
+                    parentOffsetY: tableSurfaceY,
+                    h: 0.12,
+                    r: 0.062,
+                    vx: 0.16 + Math.random() * 0.34,
+                    vy: 10.4 + Math.random() * 2.6,
+                    vz: 0.14 + Math.random() * 0.28,
+                    rx: (Math.random() - 0.5) * 15,
+                    ry: (Math.random() - 0.5) * 12,
+                    rz: -6.0 - Math.random() * 6.5,
+                    restitution: 0.34,
+                    friction: 0.68,
+                    levelOnBounce: false,
+                    bounces: 0,
+                    settled: false
+                });
+            }
+
+            // 5. Notepad & pen (very light, flips & slaps back onto back-left of desk)
+            if (app.ar.props && app.ar.props.notebook && app.ar.props.notebook.mesh) {
+                bodies.push({
+                    kind: 'notebook',
+                    shape: 'box',
+                    soundMat: 'piece',
+                    mesh: app.ar.props.notebook.mesh,
+                    parentOffsetY: tableSurfaceY,
+                    cx: 0, cy: 0.0155, cz: 0,
+                    hx: 0.125, hy: 0.0155, hz: 0.175,
+                    vx: -0.16 - Math.random() * 0.28,
+                    vy: 10.2 + Math.random() * 2.4,
+                    vz: -0.10 - Math.random() * 0.24,
+                    rx: 5.5 + Math.random() * 6.5,
+                    ry: (Math.random() - 0.5) * 10,
+                    rz: (Math.random() - 0.5) * 11,
+                    restitution: 0.25,
+                    friction: 0.62,
+                    levelOnBounce: true,
+                    bounces: 0,
+                    settled: false
+                });
+            }
+
+            // 6. Mini laptop (heavier metallic prop, hops solidly & settles crooked on right-back of desk)
+            if (app.ar.props && app.ar.props.laptop && app.ar.props.laptop.mesh) {
+                bodies.push({
+                    kind: 'laptop',
+                    shape: 'laptop',
+                    soundMat: 'metal',
+                    mesh: app.ar.props.laptop.mesh,
+                    parentOffsetY: tableSurfaceY,
+                    cx: 0, cy: 0.0075, cz: 0,
+                    hx: 0.175, hy: 0.0075, hz: 0.125,
+                    vx: 0.14 + Math.random() * 0.24,
+                    vy: 7.4 + Math.random() * 1.6,
+                    vz: -0.14 - Math.random() * 0.22,
+                    rx: -2.2 - Math.random() * 1.4,
+                    ry: (Math.random() - 0.5) * 4.5,
+                    rz: -1.6 - Math.random() * 1.4,
+                    restitution: 0.24,
+                    friction: 0.62,
+                    levelOnBounce: true,
+                    bounces: 0,
+                    settled: false
+                });
+            }
+
+            const now = performance.now();
             app.ar.tableFlipAnim = {
                 active: true,
-                startTime: performance.now(),
-                lastTime: performance.now(),
-                particles
+                startTime: now,
+                lastTime: now,
+                hitStopMs: 55,        // Crisp 55ms impact hit-stop before explosive release
+                punchDurationMs: 150, // Snappy 150ms heavy downward camera punch & spring recovery
+                appliedCamPunch: { x: 0, y: 0, z: 0, ty: 0 },
+                tableSurfaceY,
+                tableHalfW,
+                tableHalfD,
+                boardSlabBody,
+                bounceSoundCount: 0,
+                maxBounceSounds: 8,
+                boardSlamPlayed: false,
+                lastBounceSoundAt: 0,
+                bodies
             };
 
             app.hideGameOverBanner();
+            const flipBar = getEl('post-flip-rematch-bar');
+            if (flipBar) {
+                flipBar.classList.remove('hidden');
+                renderIcons();
+            }
             app.showToast("TABLE FLIPPED!", false);
             if (state.activeGame && state.activeGame.isBot) {
                 app.stockfish.sayBanter('table_flip');
+            }
+        };
+
+        app.handlePostFlipRematch = () => {
+            const isOnlineMatch = Boolean(state.activeGame && !state.activeGame.isBot && state.activeGame.opponent);
+            if (isOnlineMatch) {
+                app.resetTableFlipPropsAR();
+                syncBoardToGameAR();
+                app.requestRematch();
+            } else {
+                app.resetGameAR();
             }
         };
 
@@ -5159,57 +5859,159 @@
             if (!anim || !anim.active || !app.ar.boardGroup) return;
 
             const now = performance.now();
-            const dt = Math.min(0.05, Math.max(0.001, (now - anim.lastTime) / 1000));
+            const rawDt = Math.max(0.001, (now - anim.lastTime) / 1000);
+            const dt = Math.min(0.033, rawDt); // Cap dt for crisp, tunnel-free collisions
             anim.lastTime = now;
-            const elapsed = (now - anim.startTime) / 1000;
+            const elapsedMs = now - anim.startTime;
+            const elapsed = elapsedMs / 1000;
 
-            // Brief table impact tilt & damped recoil over first 0.45s
-            if (elapsed < 0.45) {
-                const k = 1 - elapsed / 0.45;
-                app.ar.boardGroup.rotation.x = Math.sin(elapsed * 26) * 0.055 * k;
-                app.ar.boardGroup.rotation.z = Math.cos(elapsed * 21) * 0.04 * k;
-                app.ar.boardGroup.position.y = Math.max(0, Math.sin(elapsed * 18) * 0.025 * k);
-            } else {
-                app.ar.boardGroup.rotation.set(0, 0, 0);
-                app.ar.boardGroup.position.y = 0;
+            // 1. Snappy 150ms hit-stop & heavy downward camera punch (differential offset so OrbitControls never drifts)
+            const reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+            if (!reducedMotion && app.ar.camera && app.ar.controls) {
+                let targetX = 0, targetY = 0, targetZ = 0, targetTY = 0;
+                if (elapsedMs < anim.punchDurationMs) {
+                    const pT = elapsedMs / anim.punchDurationMs;
+                    // Fast punch downward in first 35% (52ms), snappy spring back over remaining 65%
+                    const punchEnv = pT < 0.35
+                        ? Math.sin((pT / 0.35) * (Math.PI / 2))
+                        : Math.pow(1 - (pT - 0.35) / 0.65, 2.2);
+                    targetY = -0.088 * punchEnv;
+                    targetTY = -0.055 * punchEnv;
+                    targetX = Math.sin(elapsedMs * 0.24) * 0.018 * punchEnv;
+                    targetZ = Math.cos(elapsedMs * 0.19) * 0.014 * punchEnv;
+                }
+                const prev = anim.appliedCamPunch;
+                app.ar.camera.position.x += (targetX - prev.x);
+                app.ar.camera.position.y += (targetY - prev.y);
+                app.ar.camera.position.z += (targetZ - prev.z);
+                app.ar.controls.target.y += (targetTY - prev.ty);
+                prev.x = targetX; prev.y = targetY; prev.z = targetZ; prev.ty = targetTY;
             }
 
-            const gravity = -5.6;
-            const floorY = 0.015;
+            // Hold bodies at the impact apex during the crisp 55ms hit-stop frame
+            if (elapsedMs < anim.hitStopMs) {
+                requestShadowUpdate();
+                return;
+            }
+
+            const gravity = -38;
+            const floorDropY = -2.15;
+            const { tableSurfaceY, tableHalfW, tableHalfD, boardSlabBody } = anim;
+            const boardMesh = boardSlabBody ? boardSlabBody.mesh : null;
+            const boardSettledNearTable = Boolean(boardMesh && Math.abs(boardMesh.position.y) < 0.09);
+            const boardCos = boardMesh ? Math.cos(-boardMesh.rotation.y) : 1;
+            const boardSin = boardMesh ? Math.sin(-boardMesh.rotation.y) : 0;
+
             let anyMoving = false;
 
-            for (let i = 0; i < anim.particles.length; i++) {
-                const p = anim.particles[i];
-                if (p.settled) continue;
+            for (let i = 0; i < anim.bodies.length; i++) {
+                const b = anim.bodies[i];
+                if (b.settled) continue;
                 anyMoving = true;
-                p.vy += gravity * dt;
-                p.mesh.position.x += p.vx * dt;
-                p.mesh.position.y += p.vy * dt;
-                p.mesh.position.z += p.vz * dt;
-                p.mesh.rotation.x += p.rx * dt;
-                p.mesh.rotation.y += p.ry * dt;
-                p.mesh.rotation.z += p.rz * dt;
 
-                if (p.mesh.position.y <= floorY && p.vy < 0) {
-                    p.mesh.position.y = floorY;
-                    p.vy = -p.vy * 0.34;
-                    p.vx *= 0.65;
-                    p.vz *= 0.65;
-                    p.rx *= 0.55;
-                    p.ry *= 0.55;
-                    p.rz *= 0.55;
-                    p.bounces++;
-                    if (p.bounces >= 3 || Math.abs(p.vy) < 0.14) {
-                        p.settled = true;
-                        p.vx = p.vy = p.vz = 0;
+                b.vy += gravity * dt;
+                b.mesh.position.x += b.vx * dt;
+                b.mesh.position.y += b.vy * dt;
+                b.mesh.position.z += b.vz * dt;
+                b.mesh.rotation.x += b.rx * dt;
+                b.mesh.rotation.y += b.ry * dt;
+                b.mesh.rotation.z += b.rz * dt;
+
+                // Keep heavy chessboard slab within tabletop bounds so it lands askew on the desk
+                if (b.stayOnTable) {
+                    const maxBX = tableHalfW - 0.58;
+                    const maxBZ = tableHalfD - 0.46;
+                    if (b.mesh.position.x > maxBX) { b.mesh.position.x = maxBX; b.vx = -Math.abs(b.vx) * 0.35; }
+                    else if (b.mesh.position.x < -maxBX) { b.mesh.position.x = -maxBX; b.vx = Math.abs(b.vx) * 0.35; }
+                    if (b.mesh.position.z > maxBZ) { b.mesh.position.z = maxBZ; b.vz = -Math.abs(b.vz) * 0.35; }
+                    else if (b.mesh.position.z < -maxBZ) { b.mesh.position.z = -maxBZ; b.vz = Math.abs(b.vz) * 0.35; }
+                }
+
+                const worldX = b.mesh.position.x;
+                const worldZ = b.mesh.position.z;
+                const onTable = Math.abs(worldX) <= tableHalfW && Math.abs(worldZ) <= tableHalfD;
+
+                // Determine exact world collision plane height under this body
+                let targetWorldSurfaceY = floorDropY;
+                if (onTable) {
+                    targetWorldSurfaceY = tableSurfaceY;
+                    // Pieces landing back over the chessboard slab rest on top of the squares (zero clipping into board slab)
+                    if (b.kind === 'piece' && boardSettledNearTable && boardMesh) {
+                        const dx = worldX - boardMesh.position.x;
+                        const dz = worldZ - boardMesh.position.z;
+                        const localBX = dx * boardCos - dz * boardSin;
+                        const localBZ = dx * boardSin + dz * boardCos;
+                        if (Math.abs(localBX) <= boardSlabBody.hx && Math.abs(localBZ) <= boardSlabBody.hz) {
+                            targetWorldSurfaceY = Math.max(tableSurfaceY, boardMesh.position.y + 0.008);
+                        }
+                    }
+                }
+
+                // Exact rotated bounding lowest-point height (guarantees zero tabletop clipping at any tilt angle)
+                const minOffsetY = computeBodyMinOffsetY(b);
+                const worldCenterY = b.mesh.position.y + b.parentOffsetY;
+                const lowestWorldY = worldCenterY + minOffsetY;
+
+                if (lowestWorldY <= targetWorldSurfaceY) {
+                    const impactSpeed = Math.abs(b.vy);
+                    // Snap cleanly onto top of surface (zero penetration)
+                    b.mesh.position.y = (targetWorldSurfaceY - minOffsetY) - b.parentOffsetY;
+
+                    if (b.vy < 0) {
+                        // Velocity-scaled clatter SFX on first 8 table bounces (plus guaranteed board slab thud)
+                        if (onTable && impactSpeed > 1.0 && app.audio && app.audio.playPropBounce) {
+                            const isBoardFirstThud = b.kind === 'board' && !anim.boardSlamPlayed;
+                            if (isBoardFirstThud || (anim.bounceSoundCount < anim.maxBounceSounds && (now - anim.lastBounceSoundAt) >= 26)) {
+                                app.audio.playPropBounce(impactSpeed, b.soundMat);
+                                if (isBoardFirstThud) anim.boardSlamPlayed = true;
+                                else anim.bounceSoundCount++;
+                                anim.lastBounceSoundAt = now;
+                            }
+                        }
+
+                        b.vy = -b.vy * b.restitution;
+                        b.vx *= b.friction;
+                        b.vz *= b.friction;
+                        b.rx *= 0.48;
+                        b.ry *= 0.52;
+                        b.rz *= 0.48;
+                        b.bounces++;
+
+                        // Heavy flat props (board slab, notebook, laptop) right their pitch/roll as they slam flat onto the desk
+                        if (b.levelOnBounce && onTable) {
+                            b.mesh.rotation.x *= 0.25;
+                            b.mesh.rotation.z *= 0.25;
+                            b.rx *= 0.25;
+                            b.rz *= 0.25;
+                            // Re-clamp immediately after tilt correction so edges stay flush on table
+                            const clampedMin = computeBodyMinOffsetY(b);
+                            b.mesh.position.y = (targetWorldSurfaceY - clampedMin) - b.parentOffsetY;
+                        }
+
+                        if (!onTable) {
+                            // Hit room floor below table -> stop and settle out of view
+                            b.settled = true;
+                            b.vx = b.vy = b.vz = b.rx = b.ry = b.rz = 0;
+                        } else if (b.bounces >= 4 || (impactSpeed < 1.35 && Math.hypot(b.vx, b.vz) < 0.28)) {
+                            if (b.levelOnBounce) {
+                                b.mesh.rotation.x = 0;
+                                b.mesh.rotation.z = 0;
+                                const flatMin = computeBodyMinOffsetY(b);
+                                b.mesh.position.y = (targetWorldSurfaceY - flatMin) - b.parentOffsetY;
+                            }
+                            b.settled = true;
+                            b.vx = b.vy = b.vz = b.rx = b.ry = b.rz = 0;
+                        }
+                    } else if (!onTable && worldCenterY <= floorDropY + 0.05) {
+                        b.settled = true;
+                        b.vx = b.vy = b.vz = b.rx = b.ry = b.rz = 0;
                     }
                 }
             }
 
             requestShadowUpdate();
-            if (!anyMoving || elapsed > 3.2) {
-                app.ar.boardGroup.rotation.set(0, 0, 0);
-                app.ar.boardGroup.position.y = 0;
+            if (!anyMoving || elapsed > 3.6) {
+                releaseTableFlipCameraPunch(anim);
                 anim.active = false;
                 app.ar.tableFlipAnim = null;
             }
@@ -5245,21 +6047,21 @@
         const HANGOUT_THEMES_3D = {
             classic_studio: {
                 id: 'classic_studio', name: 'Classic Studio', priceLabel: 'Free', priceCents: 0,
-                tagline: 'Warm broadcast key lighting, alabaster & slate board, brushed brass rim.',
-                accent: '#facc15', swatch: 'from-amber-400 via-stone-700 to-neutral-900',
-                sky: ['#0f1117', '#131620', '#0a0a0d'], stars: false, rain: false, exposure: 1.18,
+                tagline: 'Moody architectural charcoal studio, matte concrete slab, champagne gold rim.',
+                accent: '#d4af37', swatch: 'from-amber-400 via-stone-700 to-neutral-900',
+                sky: ['#12151c', '#1a1e28', '#090a0e'], stars: false, rain: false, exposure: 1.15,
                 lights: { key: [0xfff0d8, 3.15], fill: [0x9ec5ff, 1.05], rim: [0x4cc9f0, 2.35], ambient: [0xeae6df, 0.26] },
                 mats: {
                     whiteSquare: { color: 0xefeae0, roughness: 0.35, metalness: 0.04, clearcoat: 0.18 },
                     darkSquare: { color: 0x262b33, roughness: 0.70, metalness: 0.08, clearcoat: 0.04 },
-                    woodBase: { color: 0xffffff, roughness: 0.52, metalness: 0.04 },
-                    boardTrim: { color: 0xffffff, roughness: 0.55, metalness: 0.04 },
-                    brassAccent: { color: 0xc5a059, roughness: 0.38, metalness: 0.78 },
-                    whitePiece: { color: 0xf1eadb, roughness: 0.25, metalness: 0.15, clearcoat: 0.6 },
-                    whiteCrownDetail: { color: 0xebe2ce, roughness: 0.28, metalness: 0.18, clearcoat: 0.52 },
-                    blackPiece: { color: 0x16181d, roughness: 0.30, metalness: 0.65, clearcoat: 0.5 },
-                    tableTop: { color: 0x14161b, roughness: 0.48, metalness: 0.14 },
-                    tableBorder: { color: 0x241913, roughness: 0.54, metalness: 0.06 }
+                    woodBase: { color: 0xffffff, roughness: 0.62, metalness: 0.04 },
+                    boardTrim: { color: 0xffffff, roughness: 0.66, metalness: 0.04 },
+                    brassAccent: { color: 0xd4af37, roughness: 0.34, metalness: 0.80 },
+                    whitePiece: { color: 0xf1eadb, roughness: 0.25, metalness: 0.15, clearcoat: 0.58 },
+                    whiteCrownDetail: { color: 0xebe2ce, roughness: 0.28, metalness: 0.18, clearcoat: 0.50 },
+                    blackPiece: { color: 0x16181d, roughness: 0.30, metalness: 0.64, clearcoat: 0.48 },
+                    tableTop: { color: 0x191b22, roughness: 0.78, metalness: 0.05 },
+                    tableBorder: { color: 0x1e1916, roughness: 0.78, metalness: 0.04 }
                 }
             },
             midnight_neon_rooftop: {
@@ -5433,13 +6235,22 @@
                 L.ambient.color.setHex(cfg.lights.ambient[0]); L.ambient.intensity = cfg.lights.ambient[1];
                 if (app.ar.renderer) app.ar.renderer.toneMappingExposure = cfg.exposure || 1.18;
 
-                // 3. Procedural Sky Dome background (cached cleanly)
-                if (!this.skyCache[cfg.id]) {
-                    this.skyCache[cfg.id] = createThemeSkyTexture(cfg.sky, cfg.stars);
-                }
-                if (app.ar.currentSceneUrl !== 'webcam') {
-                    app.ar.scene.background = this.skyCache[cfg.id];
-                    app.ar.scene.environment = app.ar.studioEnvironment;
+                // 3. Procedural Sky Dome background + architectural vignette fog
+                if (cfg.id === 'classic_studio' && app.ar.envCache && app.ar.envCache['studio']) {
+                    if (app.ar.currentSceneUrl !== 'webcam') {
+                        app.ar.scene.background = app.ar.envCache['studio'].background;
+                        app.ar.scene.environment = app.ar.studioEnvironment;
+                        app.ar.scene.fog = new THREE.FogExp2(0x111318, 0.035);
+                    }
+                } else {
+                    if (!this.skyCache[cfg.id]) {
+                        this.skyCache[cfg.id] = createThemeSkyTexture(cfg.sky, cfg.stars);
+                    }
+                    if (app.ar.currentSceneUrl !== 'webcam') {
+                        app.ar.scene.background = this.skyCache[cfg.id];
+                        app.ar.scene.environment = app.ar.studioEnvironment;
+                        app.ar.scene.fog = new THREE.FogExp2(new THREE.Color(cfg.sky[1]).getHex(), 0.028);
+                    }
                 }
 
                 // 4. Rain droplets for Cozy Rainy Cabin
@@ -5773,8 +6584,7 @@
 
                 if (btn) {
                     btn.classList.toggle('hidden', !allowed);
-                    btn.classList.toggle('bg-emerald-500/35', this.active);
-                    btn.classList.toggle('border-emerald-400', this.active);
+                    btn.classList.toggle('is-active', this.active);
                 }
                 if (label) label.textContent = this.active ? 'Facecam ON' : 'Facecam';
                 if (dock) dock.classList.toggle('hidden', !allowed || !this.active);
@@ -7608,6 +8418,7 @@
                 app.ar.boardResetCancel();
                 app.ar.boardResetCancel = null;
             }
+            if (typeof app.resetTableFlipPropsAR === 'function') app.resetTableFlipPropsAR();
 
             const reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
             clearHighlightsAR();
@@ -7634,6 +8445,9 @@
             ];
             allExisting.forEach(mesh => {
                 if (!mesh || !mesh.userData) return;
+                mesh.visible = true;
+                mesh.rotation.set(0, (mesh.userData.type === 'n' && mesh.userData.color === 'w') ? Math.PI : 0, 0);
+                mesh.children.forEach(c => { if (c.userData && c.userData.isContactDecal) c.visible = true; });
                 const key = `${mesh.userData.color}_${mesh.userData.type}`;
                 if (!pool[key]) pool[key] = [];
                 pool[key].push(mesh);
