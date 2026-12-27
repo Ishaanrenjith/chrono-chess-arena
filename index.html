@@ -3918,11 +3918,9 @@
             app.ar.composer.addPass(app.ar.fxaaPass);
             app.ar.pmremGenerator = new THREE.PMREMGenerator(app.ar.renderer); app.ar.pmremGenerator.compileEquirectangularShader();
             app.ar.studioEnvironment = app.ar.pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
-            const studioBgColor = new THREE.Color(0x1b202b);
-            app.ar.envCache['studio'] = { envMap: app.ar.studioEnvironment, background: studioBgColor };
+            app.ar.envCache['studio'] = { envMap: app.ar.studioEnvironment };
             app.ar.scene.environment = app.ar.studioEnvironment;
             app.ar.scene.environmentIntensity = 0.45;
-            app.ar.scene.background = studioBgColor;
 
             app.ar.lights = setupStudioLightingAR(app.ar.scene);
 
@@ -4005,7 +4003,9 @@
             if (app.ar.shadowPlane) app.ar.shadowPlane.visible = false;
 
             const cacheKey = (!url || url === 'studio') ? 'studio' : url;
-            app.ar.scene.background = new THREE.Color(0x1b202b);
+            if (!app.ar.scene.background) {
+                app.ar.scene.background = new THREE.Color(0x1b202b);
+            }
             app.ar.scene.fog = new THREE.FogExp2(0x1b202b, 0.032);
             app.ar.scene.environmentIntensity = 0.45;
             if (app.ar.envCache && app.ar.envCache[cacheKey]) {
@@ -4023,10 +4023,9 @@
                 if (!isHDR) texture.colorSpace = THREE.SRGBColorSpace;
                 const pmremTarget = app.ar.pmremGenerator.fromEquirectangular(texture);
                 const envMap = pmremTarget.texture;
-                texture.dispose(); // Use HDRI solely for subtle piece reflections, never as blurry scene.background
-                app.ar.envCache[cacheKey] = { envMap, background: new THREE.Color(0x1b202b), renderTarget: pmremTarget };
+                texture.dispose(); // Use HDRI solely for reflections; never overwrite scene.background
+                app.ar.envCache[cacheKey] = { envMap, renderTarget: pmremTarget };
                 if (app.ar.currentSceneUrl === url) {
-                    app.ar.scene.background = new THREE.Color(0x1b202b);
                     app.ar.scene.environment = envMap;
                     app.ar.scene.environmentIntensity = 0.45;
                     requestShadowUpdate();
