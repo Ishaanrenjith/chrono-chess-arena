@@ -988,3 +988,105 @@ def test_tiers_change_only_via_verified_stripe_webhook(client, monkeypatch):
     after_cancel = client.get(f"/api/players/{uid}", headers=_auth_header(tok)).json()
     assert after_cancel["tier"] == "free"
     assert after_cancel["isPremium"] is False
+
+
+# ==========================================
+# 9. RETENTION MECHANICS #1 (ELO BOUNDS) & #2 (WS REMATCH)
+# ==========================================
+def test_elo_delta_includes_old_and_new_ratings(client):
+    uid_w, tok_w = _create_guest_player(client, "RankBarW")
+    uid_b, tok_b = _create_guest_player(client, "RankBarB")
+
+    m_id = client.post(
+        "/api/messages",
+        headers=_auth_header(tok_w),
+        json={"senderId": uid_w, "recipientId": uid_b, "senderName": "RankBarW", "recipientName": "RankBarB"},
+    ).json()["messageId"]
+    client.patch(f"/api/messages/{m_id}", headers=_auth_header(tok_b), json={"status": "accepted"})
+
+    with client.websocket_connect(f"/ws/{uid_w}?token={tok_w}") as ws_w:
+        comp = client.patch(
+            f"/api/messages/{m_id}",
+            headers=_auth_header(tok_w),
+            json={"status": "completed", "winnerId": uid_w, "reason": "Checkmate"},
+        )
+        assert comp.status_code == 200
+        delta = comp.json()["eloDelta"]
+        assert delta["winnerOld"] == 1200
+        assert delta["winnerNew"] == 1216
+        assert delta["loserOld"] == 1200
+        assert delta["loserNew"] == 1184
+        assert delta["delta"] == 16
+
+        ws_msg = ws_w.receive_json()
+        assert ws_msg["type"] == "MESSAGE_UPDATED"
+        assert ws_msg["eloDelta"] == delta
+
+
+def test_websocket_one_tap_rematch_swaps_colors_and_enforces_expiry_and_blocks(client, monkeypatch):
+    main.rematch_offers.clear()
+    uid_w, tok_w = _create_guest_player(client, "RematchW")
+    uid_b, tok_b = _create_guest_player(client, "RematchB")
+
+    # Complete game 1 where uid_w is White (senderId) and uid_b is Black (recipientId)
+    m_id = client.post(
+        "/api/messages",
+        headers=_auth_header(tok_w),
+        json={"senderId": uid_w, "recipientId": uid_b, "senderName": "RematchW", "recipientName": "RematchB"},
+    ).json()["messageId"]
+    client.patch(f"/api/messages/{m_id}", headers=_auth_header(tok_b), json={"status": "accepted"})
+    client.patch(
+        f"/api/messages/{m_id}",
+        headers=_auth_header(tok_w),
+        json={"status": "completed", "winnerId": uid_w, "reason": "Checkmate"},
+    )
+
+    # Offer -> Accept swaps colors and dispatches MATCH_FOUND to both players
+    with client.websocket_connect(f"/ws/{uid_w}?token={tok_w}") as ws_w:
+        with client.websocket_connect(f"/ws/{uid_b}?token={tok_b}") as ws_b:
+            ws_w.send_json({"type": "REMATCH_OFFER", "gameId": m_id})
+            sent_ack = ws_w.receive_json()
+            assert sent_ack["type"] == "REMATCH_SENT"
+            assert sent_ack["gameId"] == m_id
+
+            offer_evt = ws_b.receive_json()
+            assert offer_evt["type"] == "REMATCH_OFFER"
+            assert offer_evt["fromId"] == uid_w
+            assert offer_evt["gameId"] == m_id
+
+            ws_b.send_json({"type": "REMATCH_ACCEPT", "gameId": m_id})
+            match_w = ws_w.receive_json()
+            match_b = ws_b.receive_json()
+            assert match_w["type"] == "MATCH_FOUND" and match_w["isRematch"] is True
+            assert match_b["type"] == "MATCH_FOUND" and match_b["isRematch"] is True
+            assert match_w["messageId"] == match_b["messageId"]
+            assert match_w["messageId"] != m_id
+            # Colors swapped: former Black (uid_b) is now White, former White (uid_w) is now Black
+            assert match_b["color"] == "w"
+            assert match_w["color"] == "b"
+
+            # Expired offer is rejected with REMATCH_DECLINE
+            game2_id = match_w["messageId"]
+            ws_w.send_json({"type": "REMATCH_OFFER", "gameId": game2_id})
+            ws_w.receive_json()  # REMATCH_SENT
+            ws_b.receive_json()  # REMATCH_OFFER
+            main.rematch_offers[game2_id]["expiresAt"] = 0.0
+            ws_b.send_json({"type": "REMATCH_ACCEPT", "gameId": game2_id})
+            expired_evt = ws_b.receive_json()
+            assert expired_evt["type"] == "REMATCH_DECLINE"
+            assert "expired" in expired_evt["reason"].lower()
+
+            # Explicit decline notifies peer
+            ws_w.send_json({"type": "REMATCH_OFFER", "gameId": game2_id})
+            ws_w.receive_json()
+            ws_b.receive_json()
+            ws_b.send_json({"type": "REMATCH_DECLINE", "gameId": game2_id})
+            decline_evt = ws_w.receive_json()
+            assert decline_evt["type"] == "REMATCH_DECLINE"
+
+            # Blocked pair is rejected
+            assert client.post(f"/api/blocks/{uid_b}", headers=_auth_header(tok_w)).status_code == 200
+            ws_w.send_json({"type": "REMATCH_OFFER", "gameId": game2_id})
+            blocked_evt = ws_w.receive_json()
+            assert blocked_evt["type"] == "REMATCH_DECLINE"
+

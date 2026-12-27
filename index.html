@@ -84,6 +84,52 @@
             outline: 2px solid #facc15;
             outline-offset: 2px;
         }
+
+        /* Mechanic #1: Rank Bar + 3D Promotion Badge Flip (GPU transform-only) */
+        .rank-badge-scene { perspective: 720px; }
+        .rank-badge-card {
+            position: relative;
+            transform-style: preserve-3d;
+            transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+            will-change: transform;
+        }
+        .rank-badge-card.is-flipped { transform: rotateY(180deg); }
+        .rank-badge-face {
+            backface-visibility: hidden;
+            -webkit-backface-visibility: hidden;
+        }
+        .rank-badge-back { transform: rotateY(180deg); }
+        #rank-bar-fill {
+            transform-origin: left center;
+            will-change: transform;
+        }
+
+        /* Mechanic #2: 10s Rematch Countdown Ring via CSS @property (zero JS per-frame timers) */
+        @property --rematch-angle {
+            syntax: '<angle>';
+            inherits: false;
+            initial-value: 360deg;
+        }
+        @keyframes rematch-countdown-ring {
+            from { --rematch-angle: 360deg; }
+            to { --rematch-angle: 0deg; }
+        }
+        @keyframes rematch-pulse-glow {
+            0%, 100% { box-shadow: 0 0 18px rgba(250, 204, 21, 0.45); }
+            50% { box-shadow: 0 0 34px rgba(250, 204, 21, 0.92); }
+        }
+        .rematch-ring-wrap {
+            display: inline-flex;
+            padding: 3px;
+            border-radius: 0.9rem;
+            background: transparent;
+            transition: box-shadow 0.25s ease;
+        }
+        .rematch-ring-wrap.has-offer {
+            background: conic-gradient(from 0deg, #facc15 var(--rematch-angle), rgba(255, 255, 255, 0.14) 0deg);
+            animation: rematch-countdown-ring 10s linear forwards, rematch-pulse-glow 1.15s ease-in-out infinite;
+        }
+
         @media (prefers-reduced-motion: reduce) {
             *, *::before, *::after {
                 animation-duration: 0.01ms !important;
@@ -91,6 +137,7 @@
                 transition-duration: 0.01ms !important;
                 scroll-behavior: auto !important;
             }
+            .rank-badge-card.is-flipped { transform: rotateY(180deg); }
         }
     </style>
 </head>
@@ -319,7 +366,12 @@
             promotionPending: null,
             searchInterval: null,
             savedLocalGame: null,
-            quickChatOpen: false
+            quickChatOpen: false,
+            consecutiveLosses: parseInt(localStorage.getItem('chronochess_loss_streak') || '0', 10) || 0,
+            lastRankRevealGameId: null,
+            rankReveal: { active: false, rafId: null, finalizer: null, scheduledOscs: [] },
+            rematch: { gameId: null, direction: null, fromName: '', expiresAt: 0, timeoutId: null },
+            requeue: { active: false, startedAt: 0, timerId: null, pollTimerId: null, pollBusy: false }
         };
 
         window.app = {};
@@ -427,16 +479,30 @@
                         app.showToast("SERVER: " + msg.data, false);
                     } else if (msg.type === 'MATCH_FOUND' && msg.messageId) {
                         if (state.searchInterval) { clearInterval(state.searchInterval); state.searchInterval = null; }
+                        app.stopNewOpponentQueue(true);
+                        app.clearRematchState();
+                        app.skipRankReveal();
                         state.pendingGameId = null;
                         if (msg.message) {
                             const idx = state.messages.findIndex(m => m.id === msg.message.id);
                             if (idx >= 0) state.messages[idx] = msg.message;
                             else state.messages.unshift(msg.message);
                         }
-                        app.enterArena(msg.messageId, msg.color || 'w');
+                        const newColor = msg.color || 'w';
+                        if (state.mainSubView === 'arena' && app.ar.boardGroup && app.ar.game) {
+                            app.startInstantMatchAR(msg.messageId, newColor, msg.message);
+                        } else {
+                            app.enterArena(msg.messageId, newColor);
+                        }
                         app.fetchMessages();
-                        const colorLabel = (msg.color || 'w') === 'w' ? 'White' : 'Black';
-                        app.showToast(`Match found! You play as ${colorLabel}.`, false);
+                        const colorLabel = newColor === 'w' ? 'White' : 'Black';
+                        app.showToast(msg.isRematch ? `Rematch started! You play as ${colorLabel}.` : `Match found! You play as ${colorLabel}.`, false);
+                    } else if (msg.type === 'REMATCH_OFFER' && msg.gameId) {
+                        app.handleIncomingRematchOffer(msg);
+                    } else if (msg.type === 'REMATCH_SENT' && msg.gameId) {
+                        app.handleOutgoingRematchAck(msg);
+                    } else if (msg.type === 'REMATCH_DECLINE' && msg.gameId) {
+                        app.handleRematchDeclined(msg);
                     } else if (msg.type === 'NEW_MATCH_REQUEST' || msg.type === 'CHAT_UPDATE' || msg.type === 'MESSAGE_UPDATED') {
                         app.fetchMessages();
 
@@ -450,12 +516,10 @@
                                 winnerColor = msg.winnerId === matchObj.senderId ? 'w' : (msg.winnerId === matchObj.recipientId ? 'b' : null);
                             }
                             const reason = msg.reason || 'Match Concluded';
-                            if (msg.eloDelta && state.user) {
-                                const isWinner = msg.eloDelta.winnerId === state.user.uid;
-                                const sign = isWinner ? '+' : '-';
-                                app.showToast(`Ranked Update: ${sign}${msg.eloDelta.delta} ELO`, !isWinner);
-                            }
                             app.showGameOverBanner(null, { winnerColor, reason });
+                            if (msg.eloDelta && state.user) {
+                                app.triggerRankRevealFromDelta(msg.messageId, msg.eloDelta);
+                            }
                             app.refreshMyProfile();
                             app.fetchPlayers();
                         }
@@ -465,14 +529,22 @@
                             const moveData = parseMoveLog(msg.chat.text);
                             if (moveData && moveData.fen) {
                                 if (app.ar.game && app.ar.game.fen() !== moveData.fen) {
+                                    const countBoardPieces = (g) => g.board().reduce((acc, row) => acc + row.filter(Boolean).length, 0);
+                                    const beforeCount = countBoardPieces(app.ar.game);
                                     app.ar.game.load(moveData.fen);
+                                    const afterCount = countBoardPieces(app.ar.game);
+                                    const wasCapture = Boolean(moveData.captured) || (afterCount < beforeCount);
                                     if (typeof moveData.w === 'number') app.clock.whiteTime = Math.max(0, moveData.w);
                                     if (typeof moveData.b === 'number') app.clock.blackTime = Math.max(0, moveData.b);
                                     app.clock.lastTime = performance.now();
                                     syncBoardToGameAR();
+                                    updateLastMoveHighlightsAR(moveData.from, moveData.to);
                                     app.updateGameStatusAR();
                                     app.updateClockUI();
-                                    app.audio.playMoveSound(false, app.ar.game.in_check());
+                                    const isMate = app.ar.game.in_checkmate();
+                                    const winnerColor = isMate ? (app.ar.game.turn() === 'w' ? 'b' : 'w') : null;
+                                    const isVictory = !state.activeGame || !winnerColor || winnerColor === state.activeGame.myColor;
+                                    app.audio.playMoveSound(wasCapture, app.ar.game.in_check(), isMate, isVictory);
                                     if (!app.clock.isRunning && !app.ar.game.game_over()) app.startClock();
                                     if (app.ar.game.game_over()) {
                                         app.stopClock();
@@ -820,8 +892,8 @@
 
         // --- GLOBAL 360 / AR ARENA STATE ---
         app.ar = {
-            scene: null, camera: null, renderer: null, controls: null, boardGroup: null, highlightGroup: null, tableGroup: null, clockGroup: null, shadowPlane: null,
-            game: null, pieceMeshes: {}, capturedMeshes: [], capturedCount: {w:0, b:0}, selectedSquare: null, currentLegalMoves: {}, raycaster: new THREE.Raycaster(), mouse: new THREE.Vector2(),
+            scene: null, camera: null, renderer: null, controls: null, boardGroup: null, highlightGroup: null, lastMoveGroup: null, selectedRingMesh: null, promoShockwaveMesh: null, promoShockwaveAnim: null, boardResetCancel: null, tableGroup: null, clockGroup: null, shadowPlane: null,
+            game: null, pieceMeshes: {}, capturedMeshes: [], capturedCount: {w:0, b:0}, selectedSquare: null, lastMove: null, currentLegalMoves: {}, raycaster: new THREE.Raycaster(), mouse: new THREE.Vector2(),
             stream: null, pointerDownTime: 0, animationId: null, squareSize: 0.1, isAnimating: false,
             rgbeLoader: new RGBELoader().setCrossOrigin('anonymous'), textureLoader: new THREE.TextureLoader().setCrossOrigin('anonymous'),
             pmremGenerator: null, studioEnvironment: null, envCache: {}, currentSceneUrl: '', lights: null, rainSystem: null, hintHidden: false
@@ -844,16 +916,423 @@
         }
 
         app.audio = {
-            ctx: null, isAmbientPlaying: false, nodes: [], birdTimeout: null,
-            init: function() { if (!this.ctx) this.ctx = new (window.AudioContext || window.webkitAudioContext)(); if (this.ctx.state === 'suspended') this.ctx.resume(); },
-            createNoiseBuffer: function() { const bSize = this.ctx.sampleRate * 2; const b = this.ctx.createBuffer(1, bSize, this.ctx.sampleRate); const out = b.getChannelData(0); for (let i = 0; i < bSize; i++) out[i] = Math.random() * 2 - 1; return b; },
-            playWaves: function() { const n = this.ctx.createBufferSource(); n.buffer = this.createNoiseBuffer(); n.loop = true; const f = this.ctx.createBiquadFilter(); f.type = 'lowpass'; f.Q.value = 1; const lF = this.ctx.createOscillator(); lF.type = 'sine'; lF.frequency.value = 0.12; const lFG = this.ctx.createGain(); lFG.gain.value = 600; lF.connect(lFG); lFG.connect(f.frequency); f.frequency.value = 800; const g = this.ctx.createGain(); const lG = this.ctx.createOscillator(); lG.type = 'sine'; lG.frequency.value = 0.12; const lGG = this.ctx.createGain(); lGG.gain.value = 0.15; lG.connect(lGG); lGG.connect(g.gain); g.gain.value = 0.2; n.connect(f); f.connect(g); g.connect(this.ctx.destination); n.start(); lF.start(); lG.start(); this.nodes.push(n, lF, lG); },
+            ctx: null, master: null, reverb: null, noiseBuffer: null, isAmbientPlaying: false, nodes: [], birdTimeout: null, _lastFinaleAt: 0,
+            init: function() {
+                if (!this.ctx) {
+                    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                    if (!AudioCtx) return null;
+                    this.ctx = new AudioCtx();
+                    // Soft broadcast limiter so layered impacts & chords stay punchy without clipping
+                    const comp = this.ctx.createDynamicsCompressor();
+                    comp.threshold.value = -10;
+                    comp.knee.value = 14;
+                    comp.ratio.value = 6;
+                    comp.attack.value = 0.003;
+                    comp.release.value = 0.18;
+                    const outGain = this.ctx.createGain();
+                    outGain.gain.value = 0.9;
+                    comp.connect(outGain);
+                    outGain.connect(this.ctx.destination);
+                    this.master = comp;
+                    this.noiseBuffer = this.createNoiseBuffer();
+                    this.reverb = this.createReverbNode(1.15, 2.8);
+                }
+                if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+                return this.ctx;
+            },
+            createNoiseBuffer: function() {
+                const bSize = this.ctx.sampleRate * 2;
+                const b = this.ctx.createBuffer(1, bSize, this.ctx.sampleRate);
+                const out = b.getChannelData(0);
+                for (let i = 0; i < bSize; i++) out[i] = Math.random() * 2 - 1;
+                return b;
+            },
+            createReverbNode: function(duration = 1.1, decay = 2.6) {
+                const sr = this.ctx.sampleRate;
+                const len = Math.floor(sr * duration);
+                const impulse = this.ctx.createBuffer(2, len, sr);
+                for (let ch = 0; ch < 2; ch++) {
+                    const data = impulse.getChannelData(ch);
+                    for (let i = 0; i < len; i++) {
+                        const env = Math.pow(1 - i / len, decay);
+                        data[i] = (Math.random() * 2 - 1) * env;
+                    }
+                }
+                const convolver = this.ctx.createConvolver();
+                convolver.buffer = impulse;
+                const wetFilter = this.ctx.createBiquadFilter();
+                wetFilter.type = 'lowpass';
+                wetFilter.frequency.value = 3200;
+                const wetGain = this.ctx.createGain();
+                wetGain.gain.value = 0.34;
+                convolver.connect(wetFilter);
+                wetFilter.connect(wetGain);
+                wetGain.connect(this.master || this.ctx.destination);
+                return convolver;
+            },
+            playWaves: function() { const n = this.ctx.createBufferSource(); n.buffer = this.noiseBuffer || this.createNoiseBuffer(); n.loop = true; const f = this.ctx.createBiquadFilter(); f.type = 'lowpass'; f.Q.value = 1; const lF = this.ctx.createOscillator(); lF.type = 'sine'; lF.frequency.value = 0.12; const lFG = this.ctx.createGain(); lFG.gain.value = 600; lF.connect(lFG); lFG.connect(f.frequency); f.frequency.value = 800; const g = this.ctx.createGain(); const lG = this.ctx.createOscillator(); lG.type = 'sine'; lG.frequency.value = 0.12; const lGG = this.ctx.createGain(); lGG.gain.value = 0.15; lG.connect(lGG); lGG.connect(g.gain); g.gain.value = 0.2; n.connect(f); f.connect(g); g.connect(this.ctx.destination); n.start(); lF.start(); lG.start(); this.nodes.push(n, lF, lG); },
             playBirds: function() { const s = this; function chirp() { if (!s.isAmbientPlaying) return; const o = s.ctx.createOscillator(); const g = s.ctx.createGain(); o.connect(g); g.connect(s.ctx.destination); o.type = 'sine'; const t = s.ctx.currentTime; const sF = 2000 + Math.random() * 1500; o.frequency.setValueAtTime(sF, t); o.frequency.exponentialRampToValueAtTime(sF + 800, t + 0.1); o.frequency.exponentialRampToValueAtTime(sF - 400, t + 0.2); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.08, t + 0.05); g.gain.linearRampToValueAtTime(0, t + 0.2); o.start(t); o.stop(t + 0.25); s.birdTimeout = setTimeout(chirp, Math.random() * 5000 + 1000); } chirp(); },
-            playCityHum: function() { const n = this.ctx.createBufferSource(); n.buffer = this.createNoiseBuffer(); n.loop = true; const f = this.ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 150; const g = this.ctx.createGain(); g.gain.value = 0.4; n.connect(f); f.connect(g); g.connect(this.ctx.destination); n.start(); this.nodes.push(n); },
+            playCityHum: function() { const n = this.ctx.createBufferSource(); n.buffer = this.noiseBuffer || this.createNoiseBuffer(); n.loop = true; const f = this.ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 150; const g = this.ctx.createGain(); g.gain.value = 0.4; n.connect(f); f.connect(g); g.connect(this.ctx.destination); n.start(); this.nodes.push(n); },
             stopAmbient: function() { this.nodes.forEach(n => { try { n.stop(); } catch(e){} try { n.disconnect(); } catch(e){} }); this.nodes = []; if (this.birdTimeout) clearTimeout(this.birdTimeout); },
             updateAmbientForScene: function(url) { this.stopAmbient(); if (!this.isAmbientPlaying) return; if (!this.ctx) this.init(); const name = (url || '').toLowerCase(); let title = "Silent Room Tone"; if (name.includes('venice') || name.includes('lake') || name.includes('quarry') || name.includes('greenwich')) { this.playWaves(); title = "Nature Sounds"; } if (name.includes('esplanade') || name.includes('quarry') || name.includes('lake') || name.includes('park')) { this.playBirds(); title = title === "Silent Room Tone" ? "Nature & Birds" : title + " & Birds"; } if (name.includes('city') || name.includes('overpass') || name.includes('street')) { this.playCityHum(); title = "Distant City Traffic"; } const titleEl = document.getElementById('music-title'); if(titleEl) titleEl.innerText = title; },
             toggleAmbient: function() { this.init(); if (this.isAmbientPlaying) { this.isAmbientPlaying = false; this.stopAmbient(); document.getElementById('icon-play-pause').setAttribute('data-lucide', 'play'); document.getElementById('music-visualizer').classList.remove('text-yellow-500', 'animate-pulse'); document.getElementById('music-visualizer').classList.add('text-neutral-600'); document.getElementById('music-title').innerText = "Ambient Audio Paused"; lucide.createIcons(); } else { this.isAmbientPlaying = true; this.updateAmbientForScene(app.ar.currentSceneUrl); document.getElementById('icon-play-pause').setAttribute('data-lucide', 'pause'); document.getElementById('music-visualizer').classList.remove('text-neutral-600'); document.getElementById('music-visualizer').classList.add('text-yellow-500', 'animate-pulse'); lucide.createIcons(); } },
-            playMoveSound: function(isCapture, isCheck) { if (!this.ctx) return; const t = this.ctx.currentTime; const osc = this.ctx.createOscillator(); const gain = this.ctx.createGain(); osc.connect(gain); gain.connect(this.ctx.destination); osc.type = 'sine'; osc.frequency.setValueAtTime(120, t); osc.frequency.exponentialRampToValueAtTime(30, t + 0.1); gain.gain.setValueAtTime(isCapture ? 1.5 : 1.0, t); gain.gain.exponentialRampToValueAtTime(0.001, t + 0.1); osc.start(t); osc.stop(t + 0.1); const clack = this.ctx.createOscillator(); const clackGain = this.ctx.createGain(); clack.connect(clackGain); clackGain.connect(this.ctx.destination); clack.type = 'square'; clack.frequency.setValueAtTime(isCapture ? 800 : 400, t); clack.frequency.exponentialRampToValueAtTime(100, t + 0.05); clackGain.gain.setValueAtTime(isCapture ? 0.6 : 0.15, t); clackGain.gain.exponentialRampToValueAtTime(0.001, t + 0.05); clack.start(t); clack.stop(t + 0.05); if (isCheck) { const bell = this.ctx.createOscillator(); const bellGain = this.ctx.createGain(); bell.connect(bellGain); bellGain.connect(this.ctx.destination); bell.type = 'sine'; bell.frequency.setValueAtTime(880, t); bellGain.gain.setValueAtTime(0, t); bellGain.gain.linearRampToValueAtTime(0.3, t + 0.05); bellGain.gain.exponentialRampToValueAtTime(0.001, t + 1.5); bell.start(t); bell.stop(t + 1.5); } }
+
+            // 1. Weighted piece move / placement: low-end pitch-drop thud (140Hz -> 45Hz) + 15ms crisp filtered noise transient
+            playMove: function(velocity = 1.0) {
+                const ctx = this.init(); if (!ctx) return;
+                const dest = this.master || ctx.destination;
+                const t = ctx.currentTime;
+                const pitchJitter = 0.94 + Math.random() * 0.12;
+                const vel = velocity * (0.92 + Math.random() * 0.16);
+
+                // Layer A: Weighted wooden/stone thud (sine + triangle pitch drop 140Hz -> 45Hz)
+                const subOsc = ctx.createOscillator();
+                const triOsc = ctx.createOscillator();
+                const thudFilter = ctx.createBiquadFilter();
+                const thudGain = ctx.createGain();
+                subOsc.type = 'sine';
+                triOsc.type = 'triangle';
+                subOsc.frequency.setValueAtTime(140 * pitchJitter, t);
+                subOsc.frequency.exponentialRampToValueAtTime(45 * pitchJitter, t + 0.082);
+                triOsc.frequency.setValueAtTime(215 * pitchJitter, t);
+                triOsc.frequency.exponentialRampToValueAtTime(62 * pitchJitter, t + 0.065);
+                thudFilter.type = 'lowpass';
+                thudFilter.frequency.setValueAtTime(460, t);
+                thudFilter.frequency.exponentialRampToValueAtTime(160, t + 0.09);
+                thudGain.gain.setValueAtTime(0.001, t);
+                thudGain.gain.linearRampToValueAtTime(0.62 * vel, t + 0.003);
+                thudGain.gain.exponentialRampToValueAtTime(0.001, t + 0.115);
+
+                const triMix = ctx.createGain();
+                triMix.gain.value = 0.35;
+                subOsc.connect(thudFilter);
+                triOsc.connect(triMix);
+                triMix.connect(thudFilter);
+                thudFilter.connect(thudGain);
+                thudGain.connect(dest);
+                subOsc.start(t); subOsc.stop(t + 0.125);
+                triOsc.start(t); triOsc.stop(t + 0.125);
+
+                // Layer B: Crisp 15ms transient click (filtered noise burst)
+                const clickSrc = ctx.createBufferSource();
+                clickSrc.buffer = this.noiseBuffer;
+                const clickBp = ctx.createBiquadFilter();
+                clickBp.type = 'bandpass';
+                clickBp.frequency.setValueAtTime((2250 + Math.random() * 350) * pitchJitter, t);
+                clickBp.Q.value = 1.6;
+                const clickHp = ctx.createBiquadFilter();
+                clickHp.type = 'highpass';
+                clickHp.frequency.value = 850;
+                const clickGain = ctx.createGain();
+                clickGain.gain.setValueAtTime(0.001, t);
+                clickGain.gain.linearRampToValueAtTime(0.46 * vel, t + 0.0015);
+                clickGain.gain.exponentialRampToValueAtTime(0.001, t + 0.017);
+                clickSrc.connect(clickBp);
+                clickBp.connect(clickHp);
+                clickHp.connect(clickGain);
+                clickGain.connect(dest);
+                clickSrc.start(t, Math.random() * 0.8, 0.025);
+
+                // Layer C: Brief solid board resonance knock
+                const bodyOsc = ctx.createOscillator();
+                const bodyGain = ctx.createGain();
+                bodyOsc.type = 'sine';
+                bodyOsc.frequency.setValueAtTime(310 * pitchJitter, t);
+                bodyOsc.frequency.exponentialRampToValueAtTime(165 * pitchJitter, t + 0.032);
+                bodyGain.gain.setValueAtTime(0.18 * vel, t);
+                bodyGain.gain.exponentialRampToValueAtTime(0.001, t + 0.038);
+                bodyOsc.connect(bodyGain);
+                bodyGain.connect(dest);
+                bodyOsc.start(t); bodyOsc.stop(t + 0.042);
+            },
+
+            // 2. Capture: heavy double-transient impact + deeper sub-thump (180Hz -> 35Hz) + glassy/metallic snap
+            playCapture: function() {
+                const ctx = this.init(); if (!ctx) return;
+                const dest = this.master || ctx.destination;
+                const t = ctx.currentTime;
+                const pitchJitter = 0.94 + Math.random() * 0.12;
+                const vel = 0.95 + Math.random() * 0.14;
+
+                // Transient 1 (t + 0.000s): Piece-on-piece glassy/metallic collision snap
+                const snapNoise = ctx.createBufferSource();
+                snapNoise.buffer = this.noiseBuffer;
+                const snapFilter = ctx.createBiquadFilter();
+                snapFilter.type = 'bandpass';
+                snapFilter.frequency.setValueAtTime(3400 * pitchJitter, t);
+                snapFilter.Q.value = 2.6;
+                const snapGain = ctx.createGain();
+                snapGain.gain.setValueAtTime(0.001, t);
+                snapGain.gain.linearRampToValueAtTime(0.52 * vel, t + 0.0015);
+                snapGain.gain.exponentialRampToValueAtTime(0.001, t + 0.022);
+                snapNoise.connect(snapFilter);
+                snapFilter.connect(snapGain);
+                snapGain.connect(dest);
+                snapNoise.start(t, Math.random() * 0.8, 0.03);
+
+                [1480, 2390].forEach((freq, idx) => {
+                    const ping = ctx.createOscillator();
+                    const pGain = ctx.createGain();
+                    ping.type = idx === 0 ? 'triangle' : 'sine';
+                    ping.frequency.setValueAtTime(freq * pitchJitter, t);
+                    ping.frequency.exponentialRampToValueAtTime(freq * 0.84 * pitchJitter, t + 0.055);
+                    pGain.gain.setValueAtTime(0.001, t);
+                    pGain.gain.linearRampToValueAtTime((idx === 0 ? 0.17 : 0.12) * vel, t + 0.002);
+                    pGain.gain.exponentialRampToValueAtTime(0.001, t + 0.062);
+                    ping.connect(pGain);
+                    pGain.connect(dest);
+                    if (this.reverb) pGain.connect(this.reverb);
+                    ping.start(t); ping.stop(t + 0.068);
+                });
+
+                // Transient 2 (t + 0.024s): Heavy landing sub-thump (180Hz -> 35Hz) + punchy board click
+                const t2 = t + 0.024;
+                const sub = ctx.createOscillator();
+                const subBody = ctx.createOscillator();
+                const subFilter = ctx.createBiquadFilter();
+                const subGain = ctx.createGain();
+                sub.type = 'sine';
+                subBody.type = 'triangle';
+                sub.frequency.setValueAtTime(180 * pitchJitter, t2);
+                sub.frequency.exponentialRampToValueAtTime(35 * pitchJitter, t2 + 0.125);
+                subBody.frequency.setValueAtTime(260 * pitchJitter, t2);
+                subBody.frequency.exponentialRampToValueAtTime(55 * pitchJitter, t2 + 0.09);
+                subFilter.type = 'lowpass';
+                subFilter.frequency.setValueAtTime(580, t2);
+                subFilter.frequency.exponentialRampToValueAtTime(140, t2 + 0.13);
+                subGain.gain.setValueAtTime(0.001, t2);
+                subGain.gain.linearRampToValueAtTime(0.88 * vel, t2 + 0.003);
+                subGain.gain.exponentialRampToValueAtTime(0.001, t2 + 0.165);
+
+                const bodyMix = ctx.createGain();
+                bodyMix.gain.value = 0.4;
+                sub.connect(subFilter);
+                subBody.connect(bodyMix);
+                bodyMix.connect(subFilter);
+                subFilter.connect(subGain);
+                subGain.connect(dest);
+                sub.start(t2); sub.stop(t2 + 0.175);
+                subBody.start(t2); subBody.stop(t2 + 0.175);
+
+                const landClick = ctx.createBufferSource();
+                landClick.buffer = this.noiseBuffer;
+                const landBp = ctx.createBiquadFilter();
+                landBp.type = 'bandpass';
+                landBp.frequency.setValueAtTime(1850 * pitchJitter, t2);
+                landBp.Q.value = 1.4;
+                const landGain = ctx.createGain();
+                landGain.gain.setValueAtTime(0.001, t2);
+                landGain.gain.linearRampToValueAtTime(0.55 * vel, t2 + 0.002);
+                landGain.gain.exponentialRampToValueAtTime(0.001, t2 + 0.022);
+                landClick.connect(landBp);
+                landBp.connect(landGain);
+                landGain.connect(dest);
+                landClick.start(t2, Math.random() * 0.8, 0.03);
+            },
+
+            // 3. Check: tense FM brass/bell harmonic pulse (fifth + minor-second tension) with short studio reverb tail
+            playCheck: function() {
+                const ctx = this.init(); if (!ctx) return;
+                const dest = this.master || ctx.destination;
+                const t = ctx.currentTime + 0.015;
+                const baseFreq = 587.33; // D5
+
+                // FM brass/bell tension voices: D5 + A5 (fifth) + subtle Eb5 (minor-second edge)
+                const voices = [
+                    { freq: baseFreq, modRatio: 2.0, modIndex: 140, gain: 0.22, dur: 0.55 },
+                    { freq: baseFreq * 1.498, modRatio: 2.0, modIndex: 90, gain: 0.13, dur: 0.48 },
+                    { freq: baseFreq * 1.0595, modRatio: 3.0, modIndex: 55, gain: 0.075, dur: 0.34 }
+                ];
+                voices.forEach(v => {
+                    const carrier = ctx.createOscillator();
+                    const mod = ctx.createOscillator();
+                    const modGain = ctx.createGain();
+                    const env = ctx.createGain();
+                    const filter = ctx.createBiquadFilter();
+
+                    carrier.type = 'sine';
+                    mod.type = 'sine';
+                    carrier.frequency.setValueAtTime(v.freq, t);
+                    mod.frequency.setValueAtTime(v.freq * v.modRatio, t);
+
+                    modGain.gain.setValueAtTime(v.modIndex, t);
+                    modGain.gain.exponentialRampToValueAtTime(2.0, t + v.dur * 0.7);
+
+                    filter.type = 'lowpass';
+                    filter.frequency.setValueAtTime(3600, t);
+                    filter.frequency.exponentialRampToValueAtTime(950, t + v.dur);
+
+                    env.gain.setValueAtTime(0.0001, t);
+                    env.gain.linearRampToValueAtTime(v.gain, t + 0.008);
+                    env.gain.exponentialRampToValueAtTime(0.0008, t + v.dur);
+
+                    mod.connect(modGain);
+                    modGain.connect(carrier.frequency);
+                    carrier.connect(filter);
+                    filter.connect(env);
+                    env.connect(dest);
+                    if (this.reverb) env.connect(this.reverb);
+
+                    carrier.start(t); carrier.stop(t + v.dur + 0.04);
+                    mod.start(t); mod.stop(t + v.dur + 0.04);
+                });
+            },
+
+            // 4. Checkmate / Game Over: cinematic sub-drop + resonant championship chord swell
+            playCheckmate: function(isVictory = true) {
+                const ctx = this.init(); if (!ctx) return;
+                const nowMs = performance.now();
+                if (nowMs - this._lastFinaleAt < 1200) return;
+                this._lastFinaleAt = nowMs;
+
+                const dest = this.master || ctx.destination;
+                const t = ctx.currentTime + 0.03;
+
+                // Cinematic sub-drop (115Hz -> 28Hz)
+                const sub = ctx.createOscillator();
+                const subGain = ctx.createGain();
+                const subFilter = ctx.createBiquadFilter();
+                sub.type = 'sine';
+                sub.frequency.setValueAtTime(115, t);
+                sub.frequency.exponentialRampToValueAtTime(28, t + 1.25);
+                subFilter.type = 'lowpass';
+                subFilter.frequency.setValueAtTime(260, t);
+                subGain.gain.setValueAtTime(0.001, t);
+                subGain.gain.linearRampToValueAtTime(0.68, t + 0.025);
+                subGain.gain.exponentialRampToValueAtTime(0.001, t + 1.45);
+                sub.connect(subFilter);
+                subFilter.connect(subGain);
+                subGain.connect(dest);
+                sub.start(t); sub.stop(t + 1.5);
+
+                // Resonant championship chord swell (D major 9th for triumph, D minor 9th for defeat/draw)
+                const chord = isVictory
+                    ? [146.83, 220.00, 293.66, 369.99, 440.00, 659.25] // D3, A3, D4, F#4, A4, E5
+                    : [146.83, 220.00, 293.66, 349.23, 440.00, 523.25]; // D3, A3, D4, F4, A4, C5
+
+                const chordFilter = ctx.createBiquadFilter();
+                chordFilter.type = 'lowpass';
+                chordFilter.Q.value = 1.8;
+                chordFilter.frequency.setValueAtTime(260, t);
+                chordFilter.frequency.exponentialRampToValueAtTime(2600, t + 0.65);
+                chordFilter.frequency.exponentialRampToValueAtTime(680, t + 2.2);
+
+                const chordMaster = ctx.createGain();
+                chordMaster.gain.setValueAtTime(0.0001, t);
+                chordMaster.gain.linearRampToValueAtTime(0.32, t + 0.28);
+                chordMaster.gain.exponentialRampToValueAtTime(0.0008, t + 2.35);
+
+                chordFilter.connect(chordMaster);
+                chordMaster.connect(dest);
+                if (this.reverb) chordMaster.connect(this.reverb);
+
+                chord.forEach((freq, idx) => {
+                    const oscA = ctx.createOscillator();
+                    const oscB = ctx.createOscillator();
+                    const vGain = ctx.createGain();
+                    oscA.type = idx < 2 ? 'triangle' : 'sawtooth';
+                    oscB.type = 'sine';
+                    oscA.frequency.setValueAtTime(freq * 0.997, t);
+                    oscB.frequency.setValueAtTime(freq * 1.003, t);
+                    vGain.gain.value = idx < 2 ? 0.28 : 0.16;
+                    oscA.connect(vGain);
+                    oscB.connect(vGain);
+                    vGain.connect(chordFilter);
+                    oscA.start(t); oscA.stop(t + 2.45);
+                    oscB.start(t); oscB.stop(t + 2.45);
+                });
+            },
+
+            // 5. Mechanic #1: Rank bar point tick (sine 400Hz -> 1200Hz rising, or soft falling on loss, 30ms envelope, Web Audio clock scheduled)
+            playRankTick: function(progress01 = 0, isLoss = false, atTime = null) {
+                const ctx = this.init(); if (!ctx) return null;
+                const dest = this.master || ctx.destination;
+                const p = Math.max(0, Math.min(1, progress01));
+                const t = (typeof atTime === 'number' && atTime >= ctx.currentTime) ? atTime : ctx.currentTime;
+                const freq = isLoss ? (520 - p * 260) : (400 + p * 800);
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(freq, t);
+                gain.gain.setValueAtTime(0.0001, t);
+                gain.gain.linearRampToValueAtTime(isLoss ? 0.08 : 0.12, t + 0.004);
+                gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.032);
+                osc.connect(gain);
+                gain.connect(dest);
+                osc.start(t);
+                osc.stop(t + 0.036);
+                return osc;
+            },
+
+            // 6. Mechanic #1: Promotion major-chord stinger (reuses playCheckmate voicing transposed up a fourth)
+            playPromotion: function() {
+                const ctx = this.init(); if (!ctx) return;
+                const dest = this.master || ctx.destination;
+                const t = ctx.currentTime + 0.01;
+                // D major 9th transposed up a fourth (* 4/3) -> G major 9th
+                const chord = [196.00, 293.66, 392.00, 493.88, 587.33, 880.00];
+                const filter = ctx.createBiquadFilter();
+                filter.type = 'lowpass';
+                filter.Q.value = 1.6;
+                filter.frequency.setValueAtTime(420, t);
+                filter.frequency.exponentialRampToValueAtTime(3400, t + 0.22);
+                filter.frequency.exponentialRampToValueAtTime(1100, t + 1.35);
+
+                const masterGain = ctx.createGain();
+                masterGain.gain.setValueAtTime(0.0001, t);
+                masterGain.gain.linearRampToValueAtTime(0.30, t + 0.05);
+                masterGain.gain.exponentialRampToValueAtTime(0.0008, t + 1.45);
+
+                filter.connect(masterGain);
+                masterGain.connect(dest);
+                if (this.reverb) masterGain.connect(this.reverb);
+
+                chord.forEach((freq, idx) => {
+                    const oscA = ctx.createOscillator();
+                    const oscB = ctx.createOscillator();
+                    const vGain = ctx.createGain();
+                    oscA.type = idx < 2 ? 'triangle' : 'sawtooth';
+                    oscB.type = 'sine';
+                    oscA.frequency.setValueAtTime(freq * 0.997, t);
+                    oscB.frequency.setValueAtTime(freq * 1.003, t);
+                    vGain.gain.value = idx < 2 ? 0.25 : 0.16;
+                    oscA.connect(vGain);
+                    oscB.connect(vGain);
+                    vGain.connect(filter);
+                    oscA.start(t); oscA.stop(t + 1.5);
+                    oscB.start(t); oscB.stop(t + 1.5);
+                });
+            },
+
+            // 7. Mechanic #2: Soft two-tap wooden knock when opponent offers a rematch
+            playRematchKnock: function() {
+                const ctx = this.init(); if (!ctx) return;
+                const dest = this.master || ctx.destination;
+                const t0 = ctx.currentTime;
+                [0, 0.115].forEach((offset, idx) => {
+                    const t = t0 + offset;
+                    const osc = ctx.createOscillator();
+                    const gain = ctx.createGain();
+                    osc.type = 'triangle';
+                    osc.frequency.setValueAtTime(idx === 0 ? 195 : 230, t);
+                    osc.frequency.exponentialRampToValueAtTime(idx === 0 ? 78 : 92, t + 0.055);
+                    gain.gain.setValueAtTime(0.001, t);
+                    gain.gain.linearRampToValueAtTime(idx === 0 ? 0.28 : 0.34, t + 0.004);
+                    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.075);
+                    osc.connect(gain);
+                    gain.connect(dest);
+                    osc.start(t); osc.stop(t + 0.08);
+                });
+            },
+
+            // Unified move SFX router (backward compatible with existing move/capture/check/checkmate calls)
+            playMoveSound: function(isCapture, isCheck, isCheckmate = false, isVictory = true) {
+                if (!this.init()) return;
+                if (isCapture) this.playCapture();
+                else this.playMove();
+                if (isCheckmate) this.playCheckmate(isVictory);
+                else if (isCheck) this.playCheck();
+            }
         };
         window.toggleAmbient = () => app.audio.toggleAmbient();
 
@@ -1065,16 +1544,66 @@
                     <div id="ar-canvas-container" class="absolute inset-0 z-10 w-full h-full touch-none overflow-hidden"><div id="rain-overlay" class="glass-droplets origin-center"></div></div>
 
                     <!-- Game Over Overlay -->
-                    <div id="game-over-banner" class="absolute inset-0 z-[100] flex items-center justify-center pointer-events-none opacity-0 transition-opacity duration-500 hidden">
-                        <div class="bg-black/80 backdrop-blur-xl border-y border-yellow-500/50 w-full py-12 flex flex-col items-center justify-center shadow-[0_0_50px_rgba(234,179,8,0.2)] transform scale-95 transition-transform duration-500" id="game-over-content">
-                            <div class="bg-yellow-500/20 p-4 rounded-full mb-4 shadow-[0_0_20px_rgba(234,179,8,0.4)]"><i id="game-over-icon" data-lucide="crown" class="h-12 w-12 text-yellow-500 animate-pulse"></i></div>
-                            <h1 id="game-over-title" class="text-5xl sm:text-7xl font-black text-white uppercase tracking-widest mb-2 drop-shadow-2xl text-center px-4">Checkmate</h1>
-                            <p class="text-xl sm:text-2xl font-bold text-yellow-500 uppercase tracking-widest mb-8 text-center px-4" id="game-over-subtitle">White Wins</p>
-                            <div class="flex flex-wrap justify-center gap-3 sm:gap-4 pointer-events-auto px-4">
-                                <button id="btn-rematch" onclick="app.requestRematch()" class="hidden bg-yellow-500 text-neutral-950 px-6 py-3 rounded-xl font-black uppercase tracking-wider hover:bg-yellow-400 transition-colors shadow-[0_0_15px_rgba(234,179,8,0.4)]"><i data-lucide="swords" class="w-5 h-5 inline-block mr-2 -mt-1"></i> Rematch</button>
+                    <div id="game-over-banner" class="absolute inset-0 z-[100] flex items-center justify-center pointer-events-none opacity-0 transition-opacity duration-300 hidden">
+                        <div class="bg-black/85 backdrop-blur-xl border-y border-yellow-500/50 w-full py-8 sm:py-10 flex flex-col items-center justify-center shadow-[0_0_50px_rgba(234,179,8,0.2)] transform scale-95 transition-transform duration-300 pointer-events-auto" id="game-over-content">
+                            <div id="game-over-icon-wrap" class="bg-yellow-500/20 p-3.5 rounded-full mb-3 shadow-[0_0_20px_rgba(234,179,8,0.4)]"><i id="game-over-icon" data-lucide="crown" class="h-10 w-10 text-yellow-500 animate-pulse"></i></div>
+                            <h1 id="game-over-title" class="text-4xl sm:text-6xl font-black text-white uppercase tracking-widest mb-1.5 drop-shadow-2xl text-center px-4">Checkmate</h1>
+                            <p class="text-lg sm:text-xl font-bold text-yellow-500 uppercase tracking-widest mb-5 text-center px-4" id="game-over-subtitle">White Wins</p>
+
+                            <!-- Mechanic #1: Rank Bar + Promotion Ceremony (click anywhere on card to skip immediately) -->
+                            <div id="rank-reveal-panel" onclick="app.skipRankReveal()" title="Click to skip animation" class="hidden w-full max-w-md mx-auto px-4 mb-6 cursor-pointer select-none">
+                                <div class="bg-neutral-900/90 border border-neutral-700/80 rounded-2xl p-4 shadow-2xl">
+                                    <div id="rank-promoted-banner" class="hidden mb-3 py-1.5 px-3 rounded-lg bg-gradient-to-r from-yellow-500/20 via-yellow-400/30 to-yellow-500/20 border border-yellow-400/60 text-center text-xs sm:text-sm font-black uppercase tracking-widest text-yellow-300 shadow-[0_0_20px_rgba(250,204,21,0.3)]">
+                                        PROMOTED
+                                    </div>
+                                    <div class="flex items-center gap-3.5 mb-3">
+                                        <div class="rank-badge-scene w-14 h-14 shrink-0">
+                                            <div id="rank-badge-card" class="rank-badge-card w-full h-full">
+                                                <div id="rank-badge-front" class="rank-badge-face absolute inset-0 rounded-xl border flex flex-col items-center justify-center bg-neutral-950/90">
+                                                    <i id="rank-badge-front-icon" data-lucide="shield" class="w-6 h-6"></i>
+                                                </div>
+                                                <div id="rank-badge-back" class="rank-badge-face rank-badge-back absolute inset-0 rounded-xl border flex flex-col items-center justify-center bg-neutral-950/90">
+                                                    <i id="rank-badge-back-icon" data-lucide="crown" class="w-6 h-6"></i>
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <div class="flex-1 min-w-0 text-left">
+                                            <div class="flex items-baseline justify-between gap-2">
+                                                <span id="rank-tier-name" class="text-sm sm:text-base font-black uppercase tracking-wider text-white truncate">Silver</span>
+                                                <div class="flex items-center gap-2 shrink-0">
+                                                    <span id="rank-elo-value" class="font-mono text-lg sm:text-xl font-black text-white">1200</span>
+                                                    <span id="rank-elo-delta" class="font-mono text-xs font-black px-2 py-0.5 rounded-full bg-green-500/20 text-green-400 border border-green-500/40">+16</span>
+                                                </div>
+                                            </div>
+                                            <div class="mt-2 h-2.5 w-full rounded-full bg-neutral-800 overflow-hidden border border-neutral-700/70">
+                                                <div id="rank-bar-fill" class="h-full w-full rounded-full bg-gradient-to-r from-yellow-500 to-yellow-300" style="transform: scaleX(0);"></div>
+                                            </div>
+                                            <div class="mt-1.5 flex items-center justify-between text-[11px] font-bold">
+                                                <span id="rank-next-label" class="text-yellow-400 tracking-wide">+100 to Silver Elite</span>
+                                                <span class="text-neutral-500 uppercase tracking-wider text-[10px]">Tap to skip</span>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Mechanic #2: Incoming Rematch Offer Banner -->
+                            <div id="rematch-offer-banner" class="hidden mb-3 flex items-center gap-2 px-4 py-1.5 rounded-full bg-yellow-500/15 border border-yellow-400/50 text-yellow-300 text-xs sm:text-sm font-black uppercase tracking-wider shadow-[0_0_20px_rgba(250,204,21,0.25)]">
+                                <i data-lucide="flame" class="w-4 h-4 text-yellow-400 animate-pulse"></i>
+                                <span id="rematch-offer-text">Opponent wants a rematch</span>
+                            </div>
+
+                            <!-- Primary Post-Match Action Bar -->
+                            <div class="flex flex-wrap items-center justify-center gap-3 sm:gap-3.5 pointer-events-auto px-4">
+                                <div id="rematch-ring-wrap" class="rematch-ring-wrap hidden">
+                                    <button id="btn-rematch" onclick="app.requestRematch()" class="bg-yellow-500 text-neutral-950 px-6 py-3 rounded-xl font-black uppercase tracking-wider hover:bg-yellow-400 transition-colors shadow-[0_0_15px_rgba(234,179,8,0.4)] flex items-center justify-center min-w-[155px]"><i data-lucide="swords" class="w-5 h-5 inline-block mr-2"></i> Rematch</button>
+                                </div>
+                                <button id="btn-rematch-decline" onclick="app.declineRematch()" class="hidden bg-neutral-900 text-neutral-400 hover:text-white px-3.5 py-3 rounded-xl font-bold text-xs uppercase tracking-wider border border-neutral-700 hover:border-neutral-500 transition-colors" title="Decline rematch">Decline</button>
+                                <button id="btn-new-opponent" onclick="app.queueNewOpponent()" class="hidden bg-blue-600 text-white px-6 py-3 rounded-xl font-black uppercase tracking-wider hover:bg-blue-500 transition-colors shadow-[0_0_15px_rgba(37,99,235,0.4)] flex items-center justify-center min-w-[175px]"><i data-lucide="radar" class="w-5 h-5 inline-block mr-2"></i> New Opponent</button>
+                                <button id="btn-warmup-bot" onclick="app.warmupVsBot()" class="hidden bg-emerald-600/90 text-white px-5 py-3 rounded-xl font-black uppercase tracking-wider hover:bg-emerald-500 transition-colors border border-emerald-400/40 flex items-center justify-center text-sm"><i data-lucide="cpu" class="w-4 h-4 inline-block mr-2"></i> Warm up vs Bot</button>
                                 <button id="btn-play-again" onclick="app.resetGameAR()" class="bg-yellow-500 text-neutral-950 px-6 py-3 rounded-xl font-black uppercase tracking-wider hover:bg-yellow-400 transition-colors shadow-[0_0_15px_rgba(234,179,8,0.4)]"><i data-lucide="refresh-cw" class="w-5 h-5 inline-block mr-2 -mt-1"></i> Play Again</button>
-                                <button id="btn-gameover-leave" onclick="app.leaveMatch(true)" class="hidden bg-neutral-800 text-neutral-200 px-5 py-3 rounded-xl font-bold uppercase tracking-wider hover:bg-neutral-700 transition-colors border border-neutral-600"><i data-lucide="log-out" class="w-5 h-5 inline-block mr-2 -mt-1"></i> Exit Match</button>
-                                <button onclick="app.hideGameOverBanner()" class="bg-neutral-800 text-white px-6 py-3 rounded-xl font-bold uppercase tracking-wider hover:bg-neutral-700 transition-colors border border-neutral-600"><i data-lucide="eye" class="w-5 h-5 inline-block mr-2 -mt-1"></i> View Board</button>
+                                <button id="btn-gameover-leave" onclick="app.leaveMatch(true)" class="hidden bg-neutral-800 text-neutral-200 px-5 py-3 rounded-xl font-bold uppercase tracking-wider hover:bg-neutral-700 transition-colors border border-neutral-600"><i data-lucide="log-out" class="w-5 h-5 inline-block mr-2 -mt-1"></i> Exit</button>
+                                <button onclick="app.hideGameOverBanner()" class="bg-neutral-800 text-white px-5 py-3 rounded-xl font-bold uppercase tracking-wider hover:bg-neutral-700 transition-colors border border-neutral-600"><i data-lucide="eye" class="w-5 h-5 inline-block mr-2 -mt-1"></i> View Board</button>
                             </div>
                         </div>
                     </div>
@@ -1181,21 +1710,269 @@
             }
         };
 
+        app.triggerPromotionShockwaveAR = () => {
+            if (!app.ar.promoShockwaveMesh) return;
+            const reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+            if (reducedMotion) return;
+            app.ar.promoShockwaveMesh.visible = true;
+            app.ar.promoShockwaveMesh.scale.set(0.05, 0.05, 1);
+            app.ar.promoShockwaveMesh.material.opacity = 0.95;
+            app.ar.promoShockwaveAnim = { startTime: performance.now(), duration: 600 };
+        };
+
+        app.skipRankReveal = () => {
+            const rr = state.rankReveal;
+            if (!rr) return;
+            if (rr.rafId) { cancelAnimationFrame(rr.rafId); rr.rafId = null; }
+            if (Array.isArray(rr.scheduledOscs)) {
+                rr.scheduledOscs.forEach(osc => { try { osc.stop(); } catch (e) {} });
+                rr.scheduledOscs = [];
+            }
+            const fn = rr.finalizer;
+            rr.finalizer = null;
+            rr.active = false;
+            if (typeof fn === 'function') fn();
+        };
+
+        app.triggerRankRevealFromDelta = (gameId, eloDelta) => {
+            if (!eloDelta || !state.user) return;
+            if (gameId && state.lastRankRevealGameId === gameId) return;
+            const isWinner = eloDelta.winnerId === state.user.uid;
+            const isLoser = eloDelta.loserId === state.user.uid;
+            if (!isWinner && !isLoser) return;
+            state.lastRankRevealGameId = gameId || 'manual';
+
+            const delta = Math.abs(Number(eloDelta.delta) || 0);
+            const fallbackCurr = Number(state.myProfile?.elo || 1200);
+            const oldElo = isWinner
+                ? (typeof eloDelta.winnerOld === 'number' ? eloDelta.winnerOld : fallbackCurr)
+                : (typeof eloDelta.loserOld === 'number' ? eloDelta.loserOld : fallbackCurr);
+            const newElo = isWinner
+                ? (typeof eloDelta.winnerNew === 'number' ? eloDelta.winnerNew : oldElo + delta)
+                : (typeof eloDelta.loserNew === 'number' ? eloDelta.loserNew : Math.max(100, oldElo - delta));
+            app.playRankReveal(oldElo, newElo);
+        };
+
+        app.playRankReveal = (oldElo, newElo) => {
+            const panel = getEl('rank-reveal-panel');
+            if (!panel) return;
+            app.skipRankReveal();
+
+            const startElo = Math.round(Number(oldElo) || 1200);
+            const endElo = Math.round(Number(newElo) || startElo);
+            const diff = endElo - startElo;
+            const isLoss = diff < 0;
+            const oldRank = app.getRank(startElo);
+            const newRank = app.getRank(endElo);
+            const isPromotion = newRank.min > oldRank.min;
+            const reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+            const badgeCard = getEl('rank-badge-card');
+            const badgeFront = getEl('rank-badge-front');
+            const badgeBack = getEl('rank-badge-back');
+            const badgeFrontIcon = getEl('rank-badge-front-icon');
+            const badgeBackIcon = getEl('rank-badge-back-icon');
+            const tierNameEl = getEl('rank-tier-name');
+            const eloValEl = getEl('rank-elo-value');
+            const deltaEl = getEl('rank-elo-delta');
+            const barFill = getEl('rank-bar-fill');
+            const nextLabel = getEl('rank-next-label');
+            const promoBanner = getEl('rank-promoted-banner');
+
+            const getNextTierLabel = (eloVal, rankObj) => {
+                const nextRankObj = app.getRank(rankObj.next);
+                if (rankObj.name === 'Champion' || nextRankObj.name === rankObj.name) {
+                    return 'Peak Tier • Champion';
+                }
+                const remaining = Math.max(1, rankObj.next - Math.round(eloVal));
+                return `+${remaining} to ${nextRankObj.name}`;
+            };
+
+            const getProgress01 = (eloVal, rankObj) => {
+                const span = Math.max(1, rankObj.next - rankObj.min);
+                return Math.max(0.02, Math.min(1, (eloVal - rankObj.min) / span));
+            };
+
+            const styleBadgeFace = (faceEl, _iconEl, rankObj) => {
+                if (!faceEl) return;
+                faceEl.className = `rank-badge-face ${faceEl.id.endsWith('back') ? 'rank-badge-back ' : ''}absolute inset-0 rounded-xl border flex flex-col items-center justify-center bg-neutral-950/90 ${rankObj.border} ${rankObj.glow}`;
+                faceEl.innerHTML = `<i data-lucide="${app.escapeAttr(rankObj.icon)}" class="w-6 h-6 ${app.escapeAttr(rankObj.color)}"></i>`;
+            };
+
+            styleBadgeFace(badgeFront, badgeFrontIcon, oldRank);
+            styleBadgeFace(badgeBack, badgeBackIcon, newRank);
+            if (badgeCard) badgeCard.classList.remove('is-flipped');
+            if (promoBanner) promoBanner.classList.add('hidden');
+            if (tierNameEl) {
+                tierNameEl.textContent = oldRank.name;
+                tierNameEl.className = `text-sm sm:text-base font-black uppercase tracking-wider truncate ${oldRank.color}`;
+            }
+            if (eloValEl) eloValEl.textContent = String(startElo);
+            if (deltaEl) {
+                const sign = diff >= 0 ? '+' : '';
+                deltaEl.textContent = `${sign}${diff} ELO`;
+                deltaEl.className = diff >= 0
+                    ? 'font-mono text-xs font-black px-2 py-0.5 rounded-full bg-green-500/20 text-green-400 border border-green-500/40'
+                    : 'font-mono text-xs font-black px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-400 border border-rose-500/40';
+            }
+            if (barFill) {
+                barFill.className = isLoss
+                    ? 'h-full w-full rounded-full bg-gradient-to-r from-rose-500 to-amber-400'
+                    : 'h-full w-full rounded-full bg-gradient-to-r from-yellow-500 to-yellow-300';
+                barFill.style.transform = `scaleX(${getProgress01(startElo, oldRank).toFixed(4)})`;
+            }
+            if (nextLabel) nextLabel.textContent = getNextTierLabel(startElo, oldRank);
+
+            panel.classList.remove('hidden');
+            renderIcons();
+
+            let promoFired = false;
+            const firePromotionCeremony = (immediate = false) => {
+                if (!isPromotion || promoFired) return;
+                promoFired = true;
+                if (promoBanner) {
+                    promoBanner.textContent = `PROMOTED: ${newRank.name}`;
+                    promoBanner.classList.remove('hidden');
+                }
+                if (tierNameEl) {
+                    tierNameEl.textContent = newRank.name;
+                    tierNameEl.className = `text-sm sm:text-base font-black uppercase tracking-wider truncate ${newRank.color}`;
+                }
+                if (badgeCard && !reducedMotion) badgeCard.classList.add('is-flipped');
+                else if (badgeFront) styleBadgeFace(badgeFront, badgeFrontIcon, newRank);
+                if (!immediate && !reducedMotion) {
+                    app.triggerPromotionShockwaveAR();
+                    if (app.audio && app.audio.playPromotion) app.audio.playPromotion();
+                }
+                renderIcons();
+            };
+
+            const applyFinalState = () => {
+                if (eloValEl) eloValEl.textContent = String(endElo);
+                if (tierNameEl) {
+                    tierNameEl.textContent = newRank.name;
+                    tierNameEl.className = `text-sm sm:text-base font-black uppercase tracking-wider truncate ${newRank.color}`;
+                }
+                if (barFill) barFill.style.transform = `scaleX(${getProgress01(endElo, newRank).toFixed(4)})`;
+                if (nextLabel) nextLabel.textContent = getNextTierLabel(endElo, newRank);
+                if (isPromotion) firePromotionCeremony(true);
+                else if (newRank.name !== oldRank.name) {
+                    styleBadgeFace(badgeFront, badgeFrontIcon, newRank);
+                    renderIcons();
+                }
+            };
+
+            if (reducedMotion || diff === 0) {
+                applyFinalState();
+                return;
+            }
+
+            // Pre-schedule up to 25 Web Audio ticks ahead on the audio clock (never setTimeout)
+            const durationMs = 1200;
+            const tickCount = Math.min(25, Math.max(4, Math.abs(diff)));
+            const scheduledOscs = [];
+            if (app.audio && app.audio.init && app.audio.playRankTick) {
+                const ctx = app.audio.init();
+                if (ctx) {
+                    const t0 = ctx.currentTime + 0.04;
+                    const durSec = durationMs / 1000;
+                    for (let i = 0; i < tickCount; i++) {
+                        const frac = tickCount > 1 ? i / (tickCount - 1) : 1;
+                        // Ease-out spacing matches visual deceleration
+                        const timeOffset = (1 - Math.pow(1 - frac, 0.55)) * durSec * 0.94;
+                        const osc = app.audio.playRankTick(frac, isLoss, t0 + timeOffset);
+                        if (osc) scheduledOscs.push(osc);
+                    }
+                }
+            }
+
+            state.rankReveal = {
+                active: true,
+                rafId: null,
+                finalizer: applyFinalState,
+                scheduledOscs
+            };
+
+            const startTime = performance.now();
+            const tickFrame = (now) => {
+                if (!state.rankReveal.active) return;
+                const rawT = Math.min(1, (now - startTime) / durationMs);
+                const easeOut = 1 - Math.pow(1 - rawT, 3);
+                const currentElo = startElo + diff * easeOut;
+                const activeRank = app.getRank(currentElo);
+
+                if (eloValEl) eloValEl.textContent = String(Math.round(currentElo));
+                if (barFill) barFill.style.transform = `scaleX(${getProgress01(currentElo, activeRank).toFixed(4)})`;
+                if (nextLabel) nextLabel.textContent = getNextTierLabel(currentElo, activeRank);
+
+                if (isPromotion && !promoFired && currentElo >= newRank.min) {
+                    firePromotionCeremony(false);
+                }
+
+                if (rawT < 1) {
+                    state.rankReveal.rafId = requestAnimationFrame(tickFrame);
+                } else {
+                    state.rankReveal.rafId = null;
+                    state.rankReveal.active = false;
+                    state.rankReveal.finalizer = null;
+                    state.rankReveal.scheduledOscs = [];
+                    applyFinalState();
+                }
+            };
+            state.rankReveal.rafId = requestAnimationFrame(tickFrame);
+        };
+
+        app.updateLossStreak = (outcome) => {
+            // outcome: 'win' | 'loss' | 'draw'
+            if (outcome === 'loss') state.consecutiveLosses = (state.consecutiveLosses || 0) + 1;
+            else if (outcome === 'win' || outcome === 'draw') state.consecutiveLosses = 0;
+            try { localStorage.setItem('chronochess_loss_streak', String(state.consecutiveLosses)); } catch (e) {}
+            const btnWarmup = getEl('btn-warmup-bot');
+            if (btnWarmup) btnWarmup.classList.toggle('hidden', state.consecutiveLosses < 3);
+        };
+
+        app.warmupVsBot = () => {
+            app.stopNewOpponentQueue(true);
+            app.clearRematchState();
+            app.skipRankReveal();
+            app.playBot();
+        };
+
         app.showGameOverBanner = (timeoutWinner = null, customResult = null) => {
-            const banner = getEl('game-over-banner'); const content = getEl('game-over-content'); const title = getEl('game-over-title'); const subtitle = getEl('game-over-subtitle'); const icon = getEl('game-over-icon');
-            const btnRematch = getEl('btn-rematch'); const btnPlayAgain = getEl('btn-play-again'); const btnLeave = getEl('btn-gameover-leave');
-            if(banner && content && subtitle && title && icon) {
+            const banner = getEl('game-over-banner'); const content = getEl('game-over-content'); const title = getEl('game-over-title'); const subtitle = getEl('game-over-subtitle'); const iconWrap = getEl('game-over-icon-wrap');
+            const setGameOverIcon = (iconName, iconCls) => {
+                if (iconWrap) iconWrap.innerHTML = `<i id="game-over-icon" data-lucide="${iconName}" class="${iconCls}"></i>`;
+            };
+            const rematchWrap = getEl('rematch-ring-wrap'); const btnRematch = getEl('btn-rematch'); const btnDecline = getEl('btn-rematch-decline');
+            const btnNewOpp = getEl('btn-new-opponent'); const btnWarmup = getEl('btn-warmup-bot');
+            const btnPlayAgain = getEl('btn-play-again'); const btnLeave = getEl('btn-gameover-leave');
+            const rankPanel = getEl('rank-reveal-panel');
+            if(banner && content && subtitle && title && iconWrap) {
                 const isOnlineMatch = !!(state.activeGame && !state.activeGame.isBot);
+                if (rankPanel && (!isOnlineMatch || state.lastRankRevealGameId !== state.activeGame?.id)) {
+                    rankPanel.classList.add('hidden');
+                }
+                if (rematchWrap) rematchWrap.classList.toggle('hidden', !isOnlineMatch);
                 if (btnRematch) {
-                    btnRematch.classList.toggle('hidden', !isOnlineMatch);
                     btnRematch.disabled = false;
-                    btnRematch.innerHTML = `<i data-lucide="swords" class="w-5 h-5 inline-block mr-2 -mt-1"></i> Rematch`;
+                    btnRematch.innerHTML = `<i data-lucide="swords" class="w-5 h-5 inline-block mr-2"></i> Rematch`;
+                }
+                if (btnDecline) btnDecline.classList.add('hidden');
+                if (btnNewOpp) {
+                    btnNewOpp.classList.toggle('hidden', !isOnlineMatch);
+                    if (!state.requeue.active) {
+                        btnNewOpp.innerHTML = `<i data-lucide="radar" class="w-5 h-5 inline-block mr-2"></i> New Opponent`;
+                    }
                 }
                 if (btnPlayAgain) btnPlayAgain.classList.toggle('hidden', isOnlineMatch);
                 if (btnLeave) btnLeave.classList.toggle('hidden', !isOnlineMatch);
                 if (isOnlineMatch && state.activeGame) {
                     state.activeGame.resultReported = true;
                     app.syncArenaControls();
+                    // Re-apply pending incoming rematch offer if opponent clicked first before banner opened
+                    if (state.rematch.gameId === state.activeGame.id && state.rematch.direction === 'incoming' && state.rematch.expiresAt > Date.now()) {
+                        app.renderRematchOfferUI();
+                    }
                 }
                 if (customResult) {
                     const reason = customResult.reason || 'Match Over';
@@ -1203,39 +1980,55 @@
                         const winnerName = customResult.winnerColor === 'w' ? 'White' : 'Black';
                         title.innerText = reason;
                         subtitle.innerText = `${winnerName} Wins`;
-                        icon.setAttribute('data-lucide', reason.toLowerCase().includes('time') ? 'clock' : 'crown');
-                        icon.className = "h-12 w-12 text-yellow-500 animate-pulse";
+                        setGameOverIcon(reason.toLowerCase().includes('time') ? 'clock' : 'crown', 'h-10 w-10 text-yellow-500 animate-pulse');
                     } else {
                         title.innerText = 'Draw';
                         subtitle.innerText = reason;
-                        icon.setAttribute('data-lucide', 'minus-circle');
-                        icon.className = "h-12 w-12 text-neutral-400";
+                        setGameOverIcon('minus-circle', 'h-10 w-10 text-neutral-400');
                     }
                 } else if (timeoutWinner) {
                     const winnerName = timeoutWinner === 'w' ? 'White' : 'Black';
                     title.innerText = 'Time Out';
                     subtitle.innerText = `${winnerName} Wins on Time`;
-                    icon.setAttribute('data-lucide', 'clock');
-                    icon.className = "h-12 w-12 text-red-500 animate-pulse";
+                    setGameOverIcon('clock', 'h-10 w-10 text-red-500 animate-pulse');
                 } else if (app.ar.game && app.ar.game.in_checkmate()) {
                     const winner = app.ar.game.turn() === 'w' ? 'Black' : 'White';
                     title.innerText = 'Checkmate'; subtitle.innerText = `${winner} Wins`;
-                    icon.setAttribute('data-lucide', 'crown'); icon.className = "h-12 w-12 text-yellow-500 animate-pulse";
+                    setGameOverIcon('crown', 'h-10 w-10 text-yellow-500 animate-pulse');
                 } else if (app.ar.game && (app.ar.game.in_draw() || app.ar.game.in_stalemate() || app.ar.game.in_threefold_repetition())) {
                     title.innerText = 'Draw'; subtitle.innerText = 'Game Tied';
-                    icon.setAttribute('data-lucide', 'minus-circle'); icon.className = "h-12 w-12 text-neutral-400";
+                    setGameOverIcon('minus-circle', 'h-10 w-10 text-neutral-400');
                 } else { return; }
+
+                let resolvedWinner = timeoutWinner || (customResult ? customResult.winnerColor : null);
+                if (!resolvedWinner && app.ar.game && app.ar.game.in_checkmate()) {
+                    resolvedWinner = app.ar.game.turn() === 'w' ? 'b' : 'w';
+                }
+                const isVictory = Boolean(resolvedWinner && (!state.activeGame || resolvedWinner === state.activeGame.myColor));
+                const isDefeat = Boolean(resolvedWinner && state.activeGame && resolvedWinner !== state.activeGame.myColor);
+
+                // Update consecutive loss streak once per finished game (guard for losing-streak Warm up vs Bot button)
+                const streakKey = state.activeGame ? state.activeGame.id : `local_${app.ar.game?.fen()}`;
+                if (state.activeGame && state.activeGame._streakRecordedFor !== streakKey) {
+                    state.activeGame._streakRecordedFor = streakKey;
+                    app.updateLossStreak(isVictory ? 'win' : (isDefeat ? 'loss' : 'draw'));
+                } else if (btnWarmup) {
+                    btnWarmup.classList.toggle('hidden', !isOnlineMatch || state.consecutiveLosses < 3);
+                }
+
                 banner.classList.remove('hidden');
-                setTimeout(() => { banner.classList.remove('opacity-0'); banner.classList.add('opacity-100'); content.classList.remove('scale-95'); content.classList.add('scale-100'); renderIcons(); }, 50);
+                if (app.audio && app.audio.playCheckmate) app.audio.playCheckmate(isVictory);
+                setTimeout(() => { banner.classList.remove('opacity-0'); banner.classList.add('opacity-100'); content.classList.remove('scale-95'); content.classList.add('scale-100'); renderIcons(); }, 40);
             }
         };
 
         app.hideGameOverBanner = () => {
+            app.skipRankReveal();
             const banner = getEl('game-over-banner'); const content = getEl('game-over-content');
             if(banner && !banner.classList.contains('hidden')) {
                 banner.classList.remove('opacity-100'); banner.classList.add('opacity-0');
                 content.classList.remove('scale-100'); content.classList.add('scale-95');
-                setTimeout(() => banner.classList.add('hidden'), 500);
+                setTimeout(() => banner.classList.add('hidden'), 300);
             }
         };
 
@@ -1284,6 +2077,10 @@
                 };
             }
             app.stopClock();
+            app.stopNewOpponentQueue(true);
+            app.clearRematchState();
+            app.skipRankReveal();
+            if (typeof app.ar.boardResetCancel === 'function') { app.ar.boardResetCancel(); app.ar.boardResetCancel = null; }
             app.hideGameOverBanner();
             clearHighlightsAR();
             window.removeEventListener('resize', onWindowResizeAR);
@@ -1355,7 +2152,7 @@
             app.ar.pmremGenerator = null; app.ar.studioEnvironment = null; app.ar.shadowPlane = null;
             app.ar.game = null; app.ar.pieceMeshes = {}; app.ar.currentLegalMoves = {}; app.ar.highlightedEnemyMeshes = [];
             app.ar.capturedMeshes = []; app.ar.capturedCount = {w:0, b:0};
-            app.ar.boardGroup = null; app.ar.tableGroup = null; app.ar.highlightGroup = null;
+            app.ar.boardGroup = null; app.ar.tableGroup = null; app.ar.highlightGroup = null; app.ar.lastMoveGroup = null; app.ar.selectedRingMesh = null; app.ar.promoShockwaveMesh = null; app.ar.promoShockwaveAnim = null; app.ar.boardResetCancel = null; app.ar.lastMove = null;
             app.ar.sharedMats = null; app.ar.sharedGeos = null; app.ar.sharedTextures = null; app.ar.lights = null; app.ar.rainSystem = null;
             app.ar.clockGroup = null; app.ar.hintHidden = false; app.stopClock();
         };
@@ -1466,59 +2263,177 @@
             return new THREE.CanvasTexture(canvas);
         }
 
-        function initSharedARAssets() {
-            const lightSquareBump = createProceduralSquareTexture(true);
-            const darkSquareBump = createProceduralSquareTexture(false);
-            const walnutWoodTex = createWoodGrainColorTexture('#5c3a21', '#422714', '#70492b');
-            const mahoganyWoodTex = createWoodGrainColorTexture('#3e2412', '#2b170a', '#52321b');
-            const contactShadowTex = createContactShadowTexture();
-            app.ar.sharedTextures = { lightSquareBump, darkSquareBump, walnutWoodTex, mahoganyWoodTex, contactShadowTex };
+        function buildLatheProfile(points, segments = 36) {
+            const vecs = points.map(([r, y]) => new THREE.Vector2(Math.max(0, r), y));
+            const geo = new THREE.LatheGeometry(vecs, segments);
+            geo.computeVertexNormals();
+            return geo;
+        }
 
-            app.ar.sharedMats = {
+        function buildSculptedPieceGeometries() {
+            const segs = 36;
+
+            // Pawn: stepped weighted base, cove molding, tapered concave neck, chamfered collar, spherical head
+            const pawnLathe = buildLatheProfile([
+                [0.000, 0.000], [0.205, 0.000], [0.210, 0.016], [0.198, 0.044],
+                [0.172, 0.062], [0.184, 0.082], [0.160, 0.104], [0.132, 0.135],
+                [0.092, 0.245], [0.068, 0.345], [0.118, 0.365], [0.122, 0.382],
+                [0.072, 0.398], [0.078, 0.418], [0.108, 0.448], [0.116, 0.486],
+                [0.104, 0.526], [0.072, 0.556], [0.028, 0.570], [0.000, 0.573]
+            ], segs);
+
+            // Rook: broad stepped base, stout tapered tower, chamfered overhang collar, recessed turret parapet
+            const rookLathe = buildLatheProfile([
+                [0.000, 0.000], [0.215, 0.000], [0.220, 0.018], [0.208, 0.052],
+                [0.180, 0.074], [0.192, 0.096], [0.162, 0.122], [0.148, 0.165],
+                [0.126, 0.390], [0.118, 0.455], [0.168, 0.485], [0.178, 0.510],
+                [0.176, 0.595], [0.132, 0.595], [0.124, 0.555], [0.000, 0.555]
+            ], segs);
+            const rookBattlement = new THREE.BoxGeometry(0.078, 0.062, 0.066);
+
+            // Bishop: stepped base, slender waist, dual chamfered collar, sculpted mitre dome + finial orb
+            const bishopLathe = buildLatheProfile([
+                [0.000, 0.000], [0.212, 0.000], [0.218, 0.018], [0.205, 0.050],
+                [0.178, 0.070], [0.190, 0.094], [0.158, 0.120], [0.125, 0.175],
+                [0.088, 0.335], [0.070, 0.455], [0.128, 0.478], [0.132, 0.498],
+                [0.086, 0.515], [0.112, 0.555], [0.134, 0.618], [0.118, 0.688],
+                [0.072, 0.742], [0.028, 0.762], [0.044, 0.785], [0.040, 0.812],
+                [0.018, 0.828], [0.000, 0.832]
+            ], segs);
+            const bishopCollarRing = new THREE.TorusGeometry(0.124, 0.014, 12, segs);
+
+            // Queen: broad royal base, tall concave column, double chamfered collar, flared coronet cup + finial orb
+            const queenLathe = buildLatheProfile([
+                [0.000, 0.000], [0.224, 0.000], [0.230, 0.020], [0.216, 0.056],
+                [0.188, 0.078], [0.200, 0.104], [0.168, 0.134], [0.138, 0.210],
+                [0.096, 0.415], [0.078, 0.565], [0.142, 0.592], [0.148, 0.615],
+                [0.098, 0.635], [0.118, 0.665], [0.156, 0.755], [0.172, 0.815],
+                [0.152, 0.828], [0.118, 0.798], [0.078, 0.858], [0.042, 0.888],
+                [0.054, 0.916], [0.046, 0.946], [0.020, 0.962], [0.000, 0.965]
+            ], segs);
+            const queenCrownProng = new THREE.SphereGeometry(0.026, 14, 10);
+
+            // King: broadest imperial base, stately column, bold double collar, flared imperial crown + domed cap
+            const kingLathe = buildLatheProfile([
+                [0.000, 0.000], [0.232, 0.000], [0.238, 0.022], [0.224, 0.060],
+                [0.194, 0.082], [0.206, 0.110], [0.174, 0.142], [0.144, 0.230],
+                [0.104, 0.470], [0.088, 0.635], [0.156, 0.665], [0.162, 0.690],
+                [0.106, 0.712], [0.122, 0.742], [0.160, 0.840], [0.170, 0.892],
+                [0.148, 0.918], [0.098, 0.935], [0.042, 0.942], [0.000, 0.944]
+            ], segs);
+            const kingCrossV = new THREE.BoxGeometry(0.040, 0.165, 0.040);
+            const kingCrossH = new THREE.BoxGeometry(0.125, 0.040, 0.040);
+
+            // Knight: matching Staunton Lathe pedestal + sculpted beveled ExtrudeGeometry horse silhouette
+            const knightPedestal = buildLatheProfile([
+                [0.000, 0.000], [0.218, 0.000], [0.224, 0.018], [0.210, 0.052],
+                [0.182, 0.074], [0.194, 0.098], [0.162, 0.125], [0.142, 0.165],
+                [0.154, 0.192], [0.144, 0.214], [0.120, 0.225], [0.000, 0.225]
+            ], segs);
+
+            const horseShape = new THREE.Shape();
+            // Facing +X in shape space; rotated so White faces -Z and Black faces +Z
+            horseShape.moveTo(-0.125, 0.205);
+            // Proud arched chest rising to jaw tuck
+            horseShape.bezierCurveTo(0.115, 0.205, 0.155, 0.265, 0.130, 0.345);
+            horseShape.bezierCurveTo(0.105, 0.415, 0.068, 0.455, 0.082, 0.488);
+            // Jawline & chin out to tapered muzzle
+            horseShape.bezierCurveTo(0.125, 0.475, 0.178, 0.460, 0.208, 0.475);
+            horseShape.bezierCurveTo(0.226, 0.490, 0.222, 0.528, 0.196, 0.556);
+            // Bridge of nose & brow ridge up to pointed ears
+            horseShape.bezierCurveTo(0.152, 0.598, 0.110, 0.635, 0.072, 0.688);
+            horseShape.bezierCurveTo(0.058, 0.728, 0.032, 0.742, 0.015, 0.710);
+            horseShape.lineTo(-0.005, 0.680);
+            horseShape.bezierCurveTo(-0.025, 0.726, -0.052, 0.735, -0.066, 0.692);
+            // Sweeping sculpted mane & arched crest back down to pedestal
+            horseShape.bezierCurveTo(-0.128, 0.648, -0.172, 0.562, -0.174, 0.455);
+            horseShape.bezierCurveTo(-0.176, 0.355, -0.158, 0.265, -0.125, 0.205);
+
+            const knightSculpt = new THREE.ExtrudeGeometry(horseShape, {
+                depth: 0.115,
+                bevelEnabled: true,
+                bevelThickness: 0.038,
+                bevelSize: 0.026,
+                bevelSegments: 4,
+                curveSegments: 20
+            });
+            knightSculpt.translate(0, 0, -0.0575);
+            // Rotate so horse muzzle (+X) points along +Z (facing opponent cleanly with rotation.y)
+            knightSculpt.rotateY(-Math.PI / 2);
+            knightSculpt.computeVertexNormals();
+
+            return {
+                pawnLathe,
+                rookLathe, rookBattlement,
+                bishopLathe, bishopCollarRing,
+                queenLathe, queenCrownProng,
+                kingLathe, kingCrossV, kingCrossH,
+                knightPedestal, knightSculpt,
+                contactShadow: new THREE.PlaneGeometry(0.52, 0.52)
+            };
+        }
+
+        function createArenaMaterials(textures) {
+            return {
+                // Board Squares: satin alabaster light vs matte slate dark
                 whiteSquare: new THREE.MeshPhysicalMaterial({
-                    color: 0xf0eedf, roughness: 0.45, metalness: 0.02, clearcoat: 0.08, clearcoatRoughness: 0.45,
-                    envMapIntensity: 0.45, bumpMap: lightSquareBump, bumpScale: 0.0014
+                    color: 0xefeae0, roughness: 0.35, metalness: 0.04, clearcoat: 0.18, clearcoatRoughness: 0.3,
+                    envMapIntensity: 0.52, bumpMap: textures.lightSquareBump, bumpScale: 0.0012
                 }),
                 darkSquare: new THREE.MeshPhysicalMaterial({
-                    color: 0x2d6a4f, roughness: 0.45, metalness: 0.02, clearcoat: 0.08, clearcoatRoughness: 0.45,
-                    envMapIntensity: 0.45, bumpMap: darkSquareBump, bumpScale: 0.0016
+                    color: 0x262b33, roughness: 0.7, metalness: 0.08, clearcoat: 0.04, clearcoatRoughness: 0.65,
+                    envMapIntensity: 0.42, bumpMap: textures.darkSquareBump, bumpScale: 0.0018
                 }),
+                // Board Frame: beveled dark walnut + brushed brass accent border
                 woodBase: new THREE.MeshPhysicalMaterial({
-                    color: 0xffffff, map: walnutWoodTex, roughness: 0.55, metalness: 0.02,
-                    clearcoat: 0.04, clearcoatRoughness: 0.55, envMapIntensity: 0.42
+                    color: 0xffffff, map: textures.walnutWoodTex, roughness: 0.52, metalness: 0.04,
+                    clearcoat: 0.08, clearcoatRoughness: 0.5, envMapIntensity: 0.45
                 }),
                 boardTrim: new THREE.MeshPhysicalMaterial({
-                    color: 0xffffff, map: mahoganyWoodTex, roughness: 0.55, metalness: 0.02,
-                    clearcoat: 0.04, clearcoatRoughness: 0.55, envMapIntensity: 0.42
+                    color: 0xffffff, map: textures.mahoganyWoodTex, roughness: 0.55, metalness: 0.04,
+                    clearcoat: 0.06, clearcoatRoughness: 0.52, envMapIntensity: 0.42
                 }),
-                whitePiece: new THREE.MeshPhysicalMaterial({ color: 0xece6da, roughness: 0.28, metalness: 0.04, clearcoat: 0.25, clearcoatRoughness: 0.25, envMapIntensity: 0.85 }),
-                whiteCrownDetail: new THREE.MeshPhysicalMaterial({ color: 0xe4dccb, roughness: 0.38, metalness: 0.03, clearcoat: 0.12, clearcoatRoughness: 0.35, envMapIntensity: 0.6 }),
-                blackPiece: new THREE.MeshPhysicalMaterial({ color: 0x15171b, roughness: 0.24, metalness: 0.28, clearcoat: 0.45, clearcoatRoughness: 0.18, envMapIntensity: 1.15 }),
-                tableTop: new THREE.MeshPhysicalMaterial({ color: 0x151417, roughness: 0.42, metalness: 0.12, clearcoat: 0.15, clearcoatRoughness: 0.42, envMapIntensity: 0.55 }),
-                tableBorder: new THREE.MeshPhysicalMaterial({ color: 0x261b14, roughness: 0.52, metalness: 0.06, clearcoat: 0.06, clearcoatRoughness: 0.5, envMapIntensity: 0.45 }),
+                brassAccent: new THREE.MeshPhysicalMaterial({
+                    color: 0xc5a059, roughness: 0.38, metalness: 0.78, clearcoat: 0.16, clearcoatRoughness: 0.35,
+                    envMapIntensity: 0.62
+                }),
+                // Tactile PBR Pieces: brushed warm ivory/champagne marble vs satin obsidian/gunmetal
+                whitePiece: new THREE.MeshPhysicalMaterial({
+                    color: 0xf1eadb, roughness: 0.25, metalness: 0.15, clearcoat: 0.6, clearcoatRoughness: 0.15, envMapIntensity: 0.95
+                }),
+                whiteCrownDetail: new THREE.MeshPhysicalMaterial({
+                    color: 0xebe2ce, roughness: 0.28, metalness: 0.18, clearcoat: 0.52, clearcoatRoughness: 0.18, envMapIntensity: 0.85
+                }),
+                blackPiece: new THREE.MeshPhysicalMaterial({
+                    color: 0x16181d, roughness: 0.3, metalness: 0.65, clearcoat: 0.5, clearcoatRoughness: 0.18, envMapIntensity: 1.25
+                }),
+                tableTop: new THREE.MeshPhysicalMaterial({ color: 0x14161b, roughness: 0.48, metalness: 0.14, clearcoat: 0.12, clearcoatRoughness: 0.45, envMapIntensity: 0.5 }),
+                tableBorder: new THREE.MeshPhysicalMaterial({ color: 0x241913, roughness: 0.54, metalness: 0.06, clearcoat: 0.06, clearcoatRoughness: 0.5, envMapIntensity: 0.42 }),
                 decorMug: new THREE.MeshPhysicalMaterial({ color: 0xddd8ce, roughness: 0.18, clearcoat: 0.6 }),
                 decorCoffee: new THREE.MeshBasicMaterial({ color: 0x1a0b00 }),
                 decorNotebook: new THREE.MeshPhysicalMaterial({ color: 0x161618, roughness: 0.75 }),
                 decorPages: new THREE.MeshPhysicalMaterial({ color: 0xf7f3e6, roughness: 0.9 }),
                 decorPen: new THREE.MeshPhysicalMaterial({ color: 0x4a4c52, roughness: 0.22, metalness: 0.8 }),
-                contactShadow: new THREE.MeshBasicMaterial({ map: contactShadowTex, transparent: true, depthWrite: false, opacity: 0.48 })
+                contactShadow: new THREE.MeshBasicMaterial({ map: textures.contactShadowTex, transparent: true, depthWrite: false, opacity: 0.54 })
             };
+        }
+
+        function initSharedARAssets() {
+            const lightSquareBump = createProceduralSquareTexture(true);
+            const darkSquareBump = createProceduralSquareTexture(false);
+            const walnutWoodTex = createWoodGrainColorTexture('#3f2618', '#29170d', '#543522');
+            const mahoganyWoodTex = createWoodGrainColorTexture('#2b1910', '#1b0f09', '#3d2518');
+            const contactShadowTex = createContactShadowTexture();
+            app.ar.sharedTextures = { lightSquareBump, darkSquareBump, walnutWoodTex, mahoganyWoodTex, contactShadowTex };
+
+            app.ar.sharedMats = createArenaMaterials(app.ar.sharedTextures);
             Object.entries(app.ar.sharedMats).forEach(([key, mat]) => {
                 if (key === 'contactShadow' || key === 'decorCoffee') return;
                 mat.userData.origRoughness = mat.roughness; mat.userData.origEnv = mat.envMapIntensity || 1.0;
                 if(mat.clearcoat !== undefined) mat.userData.origClearcoat = mat.clearcoat;
                 if(mat.color) mat.userData.origColor = mat.color.clone();
             });
-            const segs = 32;
-            app.ar.sharedGeos = {
-                base: new THREE.CylinderGeometry(0.18, 0.22, 0.1, segs), pawnBody: new THREE.CylinderGeometry(0.08, 0.15, 0.3, segs), pawnHead: new THREE.SphereGeometry(0.12, segs, segs/2),
-                rookBody: new THREE.CylinderGeometry(0.15, 0.17, 0.4, segs), rookHeadBase: new THREE.CylinderGeometry(0.18, 0.15, 0.05, segs), rookBattlement: new THREE.BoxGeometry(0.06, 0.05, 0.06),
-                knightBody: new THREE.CylinderGeometry(0.12, 0.16, 0.3, segs), knightHead: new THREE.SphereGeometry(0.12, segs, segs/2), knightSnout: new THREE.CylinderGeometry(0.06, 0.09, 0.2, segs),
-                bishopBody: new THREE.CylinderGeometry(0.08, 0.16, 0.4, segs), bishopHead: new THREE.ConeGeometry(0.12, 0.3, segs), bishopCrown: new THREE.SphereGeometry(0.04, segs, segs/2),
-                queenBody: new THREE.CylinderGeometry(0.08, 0.16, 0.5, segs), queenHead: new THREE.CylinderGeometry(0.18, 0.05, 0.2, segs), queenCrown: new THREE.SphereGeometry(0.06, segs, segs/2),
-                kingBody: new THREE.CylinderGeometry(0.09, 0.17, 0.6, segs), kingHead: new THREE.CylinderGeometry(0.15, 0.05, 0.15, segs), kingCrossV: new THREE.BoxGeometry(0.03, 0.12, 0.03), kingCrossH: new THREE.BoxGeometry(0.08, 0.03, 0.03),
-                contactShadow: new THREE.PlaneGeometry(0.5, 0.5)
-            };
+            app.ar.sharedGeos = buildSculptedPieceGeometries();
         }
 
         function setupRainAR() {
@@ -1539,11 +2454,20 @@
             const lights = app.ar.lights; const drops = getEl('rain-overlay');
             if (lights) {
                 if (time === 'day') {
-                    lights.key.color.setHex(0xfff5e6); lights.key.intensity = 3.5; lights.key.position.set(4, 8, 3); lights.fill.color.setHex(0xaaccff); lights.fill.intensity = 1.5; lights.ambient.intensity = 0.3; if(app.ar.renderer) app.ar.renderer.toneMappingExposure = 1.2;
+                    lights.key.color.setHex(0xfff0d8); lights.key.intensity = 3.15; lights.key.position.set(3.2, 6.2, 3.0);
+                    lights.fill.color.setHex(0x9ec5ff); lights.fill.intensity = 1.05;
+                    lights.rim.color.setHex(0x4cc9f0); lights.rim.intensity = 2.35;
+                    lights.ambient.intensity = 0.26; if(app.ar.renderer) app.ar.renderer.toneMappingExposure = 1.18;
                 } else if (time === 'sunset') {
-                    lights.key.color.setHex(0xffaa55); lights.key.intensity = 2.5; lights.key.position.set(6, 2, -4); lights.fill.color.setHex(0x553355); lights.fill.intensity = 1.0; lights.ambient.intensity = 0.15; if(app.ar.renderer) app.ar.renderer.toneMappingExposure = 0.8;
+                    lights.key.color.setHex(0xffa652); lights.key.intensity = 2.65; lights.key.position.set(5.5, 2.4, -3.5);
+                    lights.fill.color.setHex(0x6b4c7a); lights.fill.intensity = 0.9;
+                    lights.rim.color.setHex(0x52b6f5); lights.rim.intensity = 1.95;
+                    lights.ambient.intensity = 0.16; if(app.ar.renderer) app.ar.renderer.toneMappingExposure = 0.88;
                 } else if (time === 'night') {
-                    lights.key.color.setHex(0x335588); lights.key.intensity = 0.3; lights.key.position.set(2, 5, 2); lights.fill.color.setHex(0x0a0a1a); lights.fill.intensity = 0.1; lights.ambient.intensity = 0.05; if(app.ar.renderer) app.ar.renderer.toneMappingExposure = 0.35;
+                    lights.key.color.setHex(0x5a82b8); lights.key.intensity = 0.85; lights.key.position.set(2.4, 5.2, 2.2);
+                    lights.fill.color.setHex(0x162238); lights.fill.intensity = 0.28;
+                    lights.rim.color.setHex(0x38bdf8); lights.rim.intensity = 2.1;
+                    lights.ambient.intensity = 0.08; if(app.ar.renderer) app.ar.renderer.toneMappingExposure = 0.55;
                 }
                 const isWet = (weather === 'rain'); const isOvercast = (weather === 'overcast' || weather === 'rain');
                 lights.key.castShadow = !isOvercast;
@@ -1607,6 +2531,41 @@
             onWindowResizeAR();
         }
 
+        function setupStudioLightingAR(scene) {
+            const lights = {};
+            // 1. Subtle warm-neutral ambient fill so shadows keep rich depth without crushing blacks
+            lights.ambient = new THREE.AmbientLight(0xeae6df, 0.26);
+            scene.add(lights.ambient);
+
+            // 2. Warm studio key DirectionalLight with crisp PCFSoftShadowMap
+            lights.key = new THREE.DirectionalLight(0xfff0d8, 3.15);
+            lights.key.position.set(3.2, 6.2, 3.0);
+            lights.key.castShadow = true;
+            lights.key.shadow.mapSize.width = 2048;
+            lights.key.shadow.mapSize.height = 2048;
+            lights.key.shadow.bias = -0.002;
+            lights.key.shadow.normalBias = 0.04;
+            lights.key.shadow.camera.near = 0.5;
+            lights.key.shadow.camera.far = 14;
+            lights.key.shadow.camera.left = -1.4;
+            lights.key.shadow.camera.right = 1.4;
+            lights.key.shadow.camera.top = 1.4;
+            lights.key.shadow.camera.bottom = -1.4;
+            scene.add(lights.key);
+
+            // 3. Soft cool fill light from the opposite front quadrant
+            lights.fill = new THREE.DirectionalLight(0x9ec5ff, 1.05);
+            lights.fill.position.set(-4.0, 3.2, 2.4);
+            scene.add(lights.fill);
+
+            // 4. Dramatic cool cyan/blue rim backlight to carve obsidian piece silhouettes out of dark backgrounds
+            lights.rim = new THREE.DirectionalLight(0x4cc9f0, 2.35);
+            lights.rim.position.set(-2.8, 3.0, -4.4);
+            scene.add(lights.rim);
+
+            return lights;
+        }
+
         app.init3DScene = () => {
             const container = getEl('ar-canvas-container'); if (!container) return;
             app.ar.hintHidden = false;
@@ -1651,16 +2610,7 @@
             app.ar.envCache['studio'] = { envMap: app.ar.studioEnvironment, background: new THREE.Color(0x0a0a0a) };
             app.ar.scene.environment = app.ar.studioEnvironment;
 
-            app.ar.lights = {};
-            app.ar.lights.ambient = new THREE.AmbientLight(0xf6f0e8, 0.28); app.ar.scene.add(app.ar.lights.ambient);
-            app.ar.lights.key = new THREE.DirectionalLight(0xfff1dc, 3.2); app.ar.lights.key.position.set(3.5, 6.5, 3.2); app.ar.lights.key.castShadow = true;
-            app.ar.lights.key.shadow.mapSize.width = 2048; app.ar.lights.key.shadow.mapSize.height = 2048;
-            app.ar.lights.key.shadow.bias = -0.002; app.ar.lights.key.shadow.normalBias = 0.04;
-            app.ar.lights.key.shadow.camera.near = 0.5; app.ar.lights.key.shadow.camera.far = 14;
-            app.ar.lights.key.shadow.camera.left = -1.4; app.ar.lights.key.shadow.camera.right = 1.4; app.ar.lights.key.shadow.camera.top = 1.4; app.ar.lights.key.shadow.camera.bottom = -1.4;
-            app.ar.scene.add(app.ar.lights.key);
-            app.ar.lights.fill = new THREE.DirectionalLight(0xaac8ff, 1.25); app.ar.lights.fill.position.set(-4, 3.5, 2.5); app.ar.scene.add(app.ar.lights.fill);
-            app.ar.lights.rim = new THREE.DirectionalLight(0x88b8ff, 1.85); app.ar.lights.rim.position.set(-2.2, 3.2, -4.5); app.ar.scene.add(app.ar.lights.rim);
+            app.ar.lights = setupStudioLightingAR(app.ar.scene);
 
             app.ar.controls = new OrbitControls(app.ar.camera, app.ar.renderer.domElement);
             app.ar.controls.enableDamping = true; app.ar.controls.dampingFactor = 0.06; app.ar.controls.maxPolarAngle = Math.PI / 2 - 0.01; app.ar.controls.minDistance = 0.35; app.ar.controls.maxDistance = 2.6; app.ar.controls.target.set(0, 0.04, 0);
@@ -1691,6 +2641,9 @@
                     if (typeof saved.whiteTime === 'number') app.clock.whiteTime = Math.max(0, saved.whiteTime);
                     if (typeof saved.blackTime === 'number') app.clock.blackTime = Math.max(0, saved.blackTime);
                     syncBoardToGameAR();
+                    const savedHist = app.ar.game.history({ verbose: true });
+                    const savedLast = savedHist.length > 0 ? savedHist[savedHist.length - 1] : null;
+                    updateLastMoveHighlightsAR(savedLast?.from, savedLast?.to);
                     app.updateGameStatusAR();
                     app.updateClockUI();
                     if (app.ar.game.history().length > 0) hideSwipeHint();
@@ -1895,7 +2848,19 @@
 
         function setupBoardAR() {
             app.ar.boardGroup = new THREE.Group(); app.ar.scene.add(app.ar.boardGroup);
+            app.ar.lastMoveGroup = new THREE.Group(); app.ar.boardGroup.add(app.ar.lastMoveGroup);
             app.ar.highlightGroup = new THREE.Group(); app.ar.boardGroup.add(app.ar.highlightGroup);
+            // Mechanic #1: Single reused gold promotion shockwave ring in highlightGroup (never re-created per frame)
+            const shockGeo = new THREE.RingGeometry(0.18, 0.24, 48);
+            const shockMat = new THREE.MeshBasicMaterial({
+                color: 0xfacc15, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide
+            });
+            app.ar.promoShockwaveMesh = new THREE.Mesh(shockGeo, shockMat);
+            app.ar.promoShockwaveMesh.rotation.x = -Math.PI / 2;
+            app.ar.promoShockwaveMesh.position.set(0, 0.013, 0);
+            app.ar.promoShockwaveMesh.visible = false;
+            app.ar.promoShockwaveMesh.userData = { isPersistentShockwave: true };
+            app.ar.highlightGroup.add(app.ar.promoShockwaveMesh);
             // Slightly chamfered square tiles with a 0.0005 seam gap to prevent edge shimmering against neighbors/trim
             const squareOuter = app.ar.squareSize - 0.0005;
             const sqBevel = 0.0006;
@@ -1925,11 +2890,38 @@
                 }
             }
 
-            // Stepped, non-overlapping board frame: lower trim plinth (-0.037 to -0.022) + upper walnut deck (-0.022 to -0.0075)
+            // Brushed brass perimeter inlay cleanly framing the 8x8 playing surface (non-overlapping, zero z-fighting)
+            const gridSpan = app.ar.squareSize * 8;
+            const brassThick = 0.0065;
+            const brassH = 0.0145;
+            const brassY = -0.0003;
+            const brassBars = [
+                { w: gridSpan + brassThick * 2, d: brassThick, x: 0, z: (gridSpan + brassThick) / 2 },
+                { w: gridSpan + brassThick * 2, d: brassThick, x: 0, z: -(gridSpan + brassThick) / 2 },
+                { w: brassThick, d: gridSpan, x: (gridSpan + brassThick) / 2, z: 0 },
+                { w: brassThick, d: gridSpan, x: -(gridSpan + brassThick) / 2, z: 0 }
+            ];
+            brassBars.forEach(b => {
+                const bar = new THREE.Mesh(new THREE.BoxGeometry(b.w, brassH, b.d), app.ar.sharedMats.brassAccent);
+                bar.position.set(b.x, brassY, b.z);
+                bar.castShadow = false;
+                bar.receiveShadow = true;
+                app.ar.boardGroup.add(bar);
+            });
+
+            // Stepped, non-overlapping beveled dark walnut frame: lower plinth (-0.037 to -0.022) + upper walnut deck (-0.022 to -0.0075)
             const trimGeo = new THREE.BoxGeometry(app.ar.squareSize * 11.24, 0.015, app.ar.squareSize * 8.84);
             const trim = new THREE.Mesh(trimGeo, app.ar.sharedMats.boardTrim); trim.position.y = -0.0295; trim.castShadow = false; trim.receiveShadow = true; app.ar.boardGroup.add(trim);
             const baseGeo = new THREE.BoxGeometry(app.ar.squareSize * 11.0, 0.0145, app.ar.squareSize * 8.6);
             const base = new THREE.Mesh(baseGeo, app.ar.sharedMats.woodBase); base.position.y = -0.01475; base.castShadow = false; base.receiveShadow = true; app.ar.boardGroup.add(base);
+
+            // Subtle outer brushed brass rim reveal around the walnut deck edge
+            const outerBrassGeo = new THREE.BoxGeometry(app.ar.squareSize * 11.06, 0.003, app.ar.squareSize * 8.66);
+            const outerBrass = new THREE.Mesh(outerBrassGeo, app.ar.sharedMats.brassAccent);
+            outerBrass.position.y = -0.0205;
+            outerBrass.castShadow = false;
+            outerBrass.receiveShadow = true;
+            app.ar.boardGroup.add(outerBrass);
 
             // Webcam-AR-only shadow catcher (hidden when unified tabletop is visible to eliminate any floating strip)
             app.ar.shadowPlane = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 1.2), new THREE.ShadowMaterial({ opacity: 0.65, transparent: true }));
@@ -2009,20 +3001,72 @@
             const contactDecal = new THREE.Mesh(geos.contactShadow, app.ar.sharedMats.contactShadow);
             contactDecal.rotation.x = -Math.PI / 2;
             contactDecal.position.y = 0.004;
+            contactDecal.castShadow = false;
+            contactDecal.receiveShadow = false;
             group.add(contactDecal);
 
-            const base = new THREE.Mesh(geos.base, pieceMat); base.position.y = 0.05; base.castShadow = true; base.receiveShadow = true; group.add(base);
-            let body, head;
-            switch(type) {
-                case 'p': body = new THREE.Mesh(geos.pawnBody, pieceMat); body.position.y = 0.25; head = new THREE.Mesh(geos.pawnHead, pieceMat); head.position.y = 0.48; group.add(body, head); break;
-                case 'r': body = new THREE.Mesh(geos.rookBody, pieceMat); body.position.y = 0.3; const headBase = new THREE.Mesh(geos.rookHeadBase, pieceMat); headBase.position.y = 0.525; group.add(body, headBase); for (let i = 0; i < 4; i++) { const battlement = new THREE.Mesh(geos.rookBattlement, pieceMat); const angle = (i * Math.PI) / 2; battlement.position.set(Math.cos(angle) * 0.15, 0.575, Math.sin(angle) * 0.15); battlement.castShadow = true; battlement.receiveShadow = true; group.add(battlement); } break;
-                case 'n': body = new THREE.Mesh(geos.knightBody, pieceMat); body.position.y = 0.25; head = new THREE.Mesh(geos.knightHead, pieceMat); head.position.set(0, 0.45, 0); const snout = new THREE.Mesh(geos.knightSnout, pieceMat); snout.rotation.x = Math.PI / 2; snout.position.set(0, 0.42, 0.1); group.rotation.y = isWhite ? Math.PI : 0; group.add(body, head, snout); break;
-                case 'b': body = new THREE.Mesh(geos.bishopBody, pieceMat); body.position.y = 0.3; head = new THREE.Mesh(geos.bishopHead, pieceMat); head.position.y = 0.6; const crown = new THREE.Mesh(geos.bishopCrown, crownMat); crown.position.y = 0.76; group.add(body, head, crown); break;
-                case 'q': body = new THREE.Mesh(geos.queenBody, pieceMat); body.position.y = 0.35; head = new THREE.Mesh(geos.queenHead, crownMat); head.position.y = 0.65; const qCrown = new THREE.Mesh(geos.queenCrown, crownMat); qCrown.position.y = 0.78; group.add(body, head, qCrown); break;
-                case 'k': body = new THREE.Mesh(geos.kingBody, pieceMat); body.position.y = 0.4; head = new THREE.Mesh(geos.kingHead, crownMat); head.position.y = 0.75; const crossV = new THREE.Mesh(geos.kingCrossV, crownMat); crossV.position.y = 0.88; const crossH = new THREE.Mesh(geos.kingCrossH, crownMat); crossH.position.y = 0.88; crossV.castShadow = true; crossH.castShadow = true; group.add(body, head, crossV, crossH); break;
+            switch (type) {
+                case 'p': {
+                    const mesh = new THREE.Mesh(geos.pawnLathe, pieceMat);
+                    group.add(mesh);
+                    break;
+                }
+                case 'r': {
+                    const body = new THREE.Mesh(geos.rookLathe, pieceMat);
+                    group.add(body);
+                    for (let i = 0; i < 6; i++) {
+                        const angle = (i * Math.PI * 2) / 6;
+                        const battlement = new THREE.Mesh(geos.rookBattlement, pieceMat);
+                        battlement.position.set(Math.cos(angle) * 0.145, 0.622, Math.sin(angle) * 0.145);
+                        battlement.rotation.y = -angle;
+                        group.add(battlement);
+                    }
+                    break;
+                }
+                case 'n': {
+                    const pedestal = new THREE.Mesh(geos.knightPedestal, pieceMat);
+                    const head = new THREE.Mesh(geos.knightSculpt, pieceMat);
+                    group.add(pedestal, head);
+                    group.rotation.y = isWhite ? Math.PI : 0;
+                    break;
+                }
+                case 'b': {
+                    const body = new THREE.Mesh(geos.bishopLathe, pieceMat);
+                    const collar = new THREE.Mesh(geos.bishopCollarRing, crownMat);
+                    collar.rotation.x = Math.PI / 2;
+                    collar.position.y = 0.488;
+                    group.add(body, collar);
+                    break;
+                }
+                case 'q': {
+                    const body = new THREE.Mesh(geos.queenLathe, pieceMat);
+                    group.add(body);
+                    for (let i = 0; i < 8; i++) {
+                        const angle = (i * Math.PI * 2) / 8;
+                        const prong = new THREE.Mesh(geos.queenCrownProng, crownMat);
+                        prong.position.set(Math.cos(angle) * 0.156, 0.842, Math.sin(angle) * 0.156);
+                        group.add(prong);
+                    }
+                    break;
+                }
+                case 'k': {
+                    const body = new THREE.Mesh(geos.kingLathe, pieceMat);
+                    const crossV = new THREE.Mesh(geos.kingCrossV, crownMat);
+                    crossV.position.y = 1.022;
+                    const crossH = new THREE.Mesh(geos.kingCrossH, crownMat);
+                    crossH.position.y = 1.038;
+                    group.add(body, crossV, crossH);
+                    break;
+                }
             }
-            group.children.forEach(c => { if (c !== contactDecal) { c.castShadow = true; c.receiveShadow = true; } });
-            group.userData = { isPiece: true, type, color };
+
+            group.children.forEach(c => {
+                if (c !== contactDecal) {
+                    c.castShadow = true;
+                    c.receiveShadow = true;
+                }
+            });
+            group.userData = { isPiece: true, type, color, baseScale: scale };
             group.scale.set(scale, scale, scale);
             return group;
         }
@@ -2150,6 +3194,11 @@
                 return;
             }
 
+            // Allow immediate click-to-skip if pieces are still flying back from an instant rematch reset
+            if (typeof app.ar.boardResetCancel === 'function') {
+                app.ar.boardResetCancel();
+                app.ar.boardResetCancel = null;
+            }
             if (app.ar.isAnimating || app.bot.isThinking || state.promotionPending || (app.ar.game && app.ar.game.game_over())) return;
             if (!app.ar.renderer || !app.ar.camera || !app.ar.boardGroup) return;
 
@@ -2191,16 +3240,64 @@
             renderModals();
         };
 
-        app.animatePiece = (mesh, startPos, endPos, duration, arcHeight) => {
+        app.animatePiece = (mesh, startPos, endPos, duration = 320, arcHeight = 0.03) => {
             return new Promise(resolve => {
-                const startTime = performance.now();
-                function update() {
-                    const elapsed = performance.now() - startTime; let t = elapsed / duration; if (t > 1) t = 1; const ease = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-                    mesh.position.lerpVectors(startPos, endPos, ease); mesh.position.y += Math.sin(t * Math.PI) * arcHeight;
+                const endVec = endPos instanceof THREE.Vector3 ? endPos : new THREE.Vector3(endPos.x, endPos.y, endPos.z);
+                const baseScale = (mesh.userData && mesh.userData.baseScale) ? mesh.userData.baseScale : mesh.scale.x;
+                const reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+                if (reducedMotion) {
+                    mesh.position.copy(endVec);
+                    mesh.scale.set(baseScale, baseScale, baseScale);
                     requestShadowUpdate();
-                    if (t < 1) requestAnimationFrame(update); else { mesh.position.copy(endPos); requestShadowUpdate(); resolve(); }
+                    resolve();
+                    return;
                 }
-                update();
+
+                const dx = endVec.x - startPos.x;
+                const dz = endVec.z - startPos.z;
+                const dist = Math.hypot(dx, dz) || 1;
+                const tiltZ = -(dx / dist) * 0.065;
+                const tiltX = (dz / dist) * 0.065;
+                const settleDuration = 115;
+                const startTime = performance.now();
+
+                function step(now) {
+                    const elapsed = now - startTime;
+                    if (elapsed < duration) {
+                        const t = Math.min(1, elapsed / duration);
+                        const ease = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+                        const arc = Math.sin(t * Math.PI);
+                        mesh.position.lerpVectors(startPos, endVec, ease);
+                        mesh.position.y += arc * arcHeight;
+                        mesh.rotation.x = tiltX * arc;
+                        mesh.rotation.z = tiltZ * arc;
+                        // Subtle mid-air stretch on ascent/descent
+                        const airStretch = 1 + arc * 0.035;
+                        const airNarrow = 1 / Math.sqrt(airStretch);
+                        mesh.scale.set(baseScale * airNarrow, baseScale * airStretch, baseScale * airNarrow);
+                        requestShadowUpdate();
+                        requestAnimationFrame(step);
+                    } else {
+                        // Phase 2: Tactile landing impact squash & elastic settle
+                        const settleT = Math.min(1, (elapsed - duration) / settleDuration);
+                        mesh.position.copy(endVec);
+                        mesh.rotation.x = 0;
+                        mesh.rotation.z = 0;
+                        const dampedWave = Math.sin(settleT * Math.PI * 1.5) * Math.pow(1 - settleT, 1.8);
+                        const squashY = 1 - 0.11 * dampedWave;
+                        const squashXZ = 1 / Math.sqrt(Math.max(0.82, squashY));
+                        mesh.scale.set(baseScale * squashXZ, baseScale * squashY, baseScale * squashXZ);
+                        requestShadowUpdate();
+                        if (settleT < 1) {
+                            requestAnimationFrame(step);
+                        } else {
+                            mesh.scale.set(baseScale, baseScale, baseScale);
+                            requestShadowUpdate();
+                            resolve();
+                        }
+                    }
+                }
+                requestAnimationFrame(step);
             });
         };
 
@@ -2223,6 +3320,10 @@
                 if (!res.ok) {
                     console.warn("Failed to report match result:", res.status);
                 } else {
+                    const data = await res.json().catch(() => null);
+                    if (data && data.eloDelta) {
+                        app.triggerRankRevealFromDelta(msg.id, data.eloDelta);
+                    }
                     await app.refreshMyProfile();
                     app.fetchPlayers();
                     app.fetchMessages();
@@ -2278,6 +3379,7 @@
                 if (typeof latestMove.w === 'number') app.clock.whiteTime = Math.max(0, latestMove.w);
                 if (typeof latestMove.b === 'number') app.clock.blackTime = Math.max(0, latestMove.b);
                 syncBoardToGameAR();
+                updateLastMoveHighlightsAR(latestMove.from, latestMove.to);
                 app.updateGameStatusAR();
                 app.updateClockUI();
                 if (msg.status !== 'completed' && !app.ar.game.game_over()) {
@@ -2285,6 +3387,7 @@
                 }
             } else {
                 syncBoardToGameAR();
+                updateLastMoveHighlightsAR(null, null);
                 app.updateGameStatusAR();
                 app.updateClockUI();
             }
@@ -2304,7 +3407,13 @@
             app.ar.isAnimating = true; clearHighlightsAR();
             const pieceMesh = app.ar.pieceMeshes[move.from]; const targetPos = getPositionFromSquareAR(move.to); const animations = [];
 
-            if (pieceMesh) { const startPos = pieceMesh.position.clone(); const pieceType = app.ar.game.get(move.from).type; const arcHeight = pieceType === 'n' ? 0.08 : 0.02; animations.push(app.animatePiece(pieceMesh, startPos, targetPos, 400, arcHeight)); }
+            if (pieceMesh) {
+                const startPos = pieceMesh.position.clone();
+                const pieceType = app.ar.game.get(move.from).type;
+                const arcHeight = pieceType === 'n' ? 0.095 : 0.028;
+                const moveDuration = pieceType === 'n' ? 370 : 310;
+                animations.push(app.animatePiece(pieceMesh, startPos, targetPos, moveDuration, arcHeight));
+            }
             if (move.captured) {
                 let capturedSquare = move.to; if (move.flags.includes('e')) { const rank = parseInt(move.to.charAt(1)); const file = move.to.charAt(0); const capturedRank = app.ar.game.turn() === 'w' ? rank - 1 : rank + 1; capturedSquare = file + capturedRank; }
                 const capturedMesh = app.ar.pieceMeshes[capturedSquare];
@@ -2315,23 +3424,28 @@
 
                     const trayPosObj = getCapturedPosition(capturerColor, currentCaptureCount);
                     const trayPos = new THREE.Vector3(trayPosObj.x, trayPosObj.y, trayPosObj.z);
-                    animations.push(app.animatePiece(capturedMesh, capturedMesh.position.clone(), trayPos, 400, 0.08));
+                    animations.push(app.animatePiece(capturedMesh, capturedMesh.position.clone(), trayPos, 360, 0.085));
                 }
             }
             if (move.flags.includes('k') || move.flags.includes('q')) {
                 const rank = move.from.charAt(1); const isKingside = move.flags.includes('k'); const rookFromSq = isKingside ? `h${rank}` : `a${rank}`; const rookToSq = isKingside ? `f${rank}` : `d${rank}`;
-                const rookMesh = app.ar.pieceMeshes[rookFromSq]; if (rookMesh) animations.push(app.animatePiece(rookMesh, rookMesh.position.clone(), getPositionFromSquareAR(rookToSq), 400, 0.02));
+                const rookMesh = app.ar.pieceMeshes[rookFromSq]; if (rookMesh) animations.push(app.animatePiece(rookMesh, rookMesh.position.clone(), getPositionFromSquareAR(rookToSq), 320, 0.025));
             }
 
             if (animations.length > 0) await Promise.all(animations);
-            app.ar.game.move(move.san); app.audio.playMoveSound(move.captured, app.ar.game.in_check()); syncBoardToGameAR();
+            app.ar.game.move(move.san);
+            const isCheckmate = app.ar.game.in_checkmate();
+            const isVictory = !state.activeGame || (move.color === state.activeGame.myColor);
+            app.audio.playMoveSound(Boolean(move.captured), app.ar.game.in_check(), isCheckmate, isVictory);
+            syncBoardToGameAR();
+            updateLastMoveHighlightsAR(move.from, move.to);
 
             // Start clock if first move is made
             if (!app.clock.isRunning && !app.ar.game.game_over()) app.startClock();
 
             app.ar.isAnimating = false; app.updateGameStatusAR(); app.updateClockUI();
 
-            // BACKEND SYNC (Send Structured MOVE: payload with FEN + move squares + clock times)
+            // BACKEND SYNC (Send Structured MOVE: payload with FEN + move squares + capture flag + clock times)
             if (state.activeGame && !state.activeGame.isBot && state.user) {
                 try {
                     const movePayload = {
@@ -2339,6 +3453,7 @@
                         from: move.from,
                         to: move.to,
                         san: move.san,
+                        captured: Boolean(move.captured),
                         w: Math.round(app.clock.whiteTime * 10) / 10,
                         b: Math.round(app.clock.blackTime * 10) / 10
                     };
@@ -2380,7 +3495,9 @@
                 if (state.activeGame && state.activeGame.isBot && app.ar.game.turn() !== state.activeGame.myColor) { app.ar.game.undo(); }
             }
             if(app.ar.game.history().length === 0) app.stopClock();
-            clearHighlightsAR(); syncBoardToGameAR(); app.updateGameStatusAR(); app.updateClockUI();
+            const hist = app.ar.game.history({ verbose: true });
+            const prevMove = hist.length > 0 ? hist[hist.length - 1] : null;
+            clearHighlightsAR(); syncBoardToGameAR(); updateLastMoveHighlightsAR(prevMove?.from, prevMove?.to); app.updateGameStatusAR(); app.updateClockUI();
         };
 
         app.resetGameAR = (skipToast = false) => {
@@ -2390,6 +3507,7 @@
             app.ar.game.reset();
             app.resetClock();
             clearHighlightsAR();
+            updateLastMoveHighlightsAR(null, null);
             syncBoardToGameAR();
             app.updateGameStatusAR();
             app.bot.isThinking = false;
@@ -2558,10 +3676,18 @@
             if (state.searchInterval) { clearInterval(state.searchInterval); state.searchInterval = null; }
             if (state.activeGame && !state.activeGame.isBot && !isRemoteDisconnect && !state.activeGame.resultReported) {
                 const oppColor = state.activeGame.myColor === 'w' ? 'b' : 'w';
+                app.stopClock();
+                app.showGameOverBanner(null, { winnerColor: oppColor, reason: 'Resignation' });
                 await app.reportOnlineMatchResult(oppColor, 'Resignation');
+                app.syncArenaControls();
+                return;
             }
+            app.stopNewOpponentQueue(true);
+            app.clearRematchState();
+            app.skipRankReveal();
+            if (typeof app.ar.boardResetCancel === 'function') { app.ar.boardResetCancel(); app.ar.boardResetCancel = null; }
             const wasCompleted = !!(state.activeGame && state.activeGame.resultReported);
-            state.activeGame = null; state.savedLocalGame = null; app.bot.isThinking = false; state.pendingGameId = null;
+            state.activeGame = null; state.savedLocalGame = null; state.lastRankRevealGameId = null; app.bot.isThinking = false; state.pendingGameId = null;
 
             // Clean Quick Chat UI
             if (state.quickChatOpen) app.toggleQuickChat();
@@ -2578,8 +3704,85 @@
             if (!isRemoteDisconnect && !wasCompleted) app.showToast("Left the match.", false);
         };
 
+        function updateLastMoveHighlightsAR(fromSq, toSq) {
+            app.ar.lastMove = (fromSq && toSq) ? { from: fromSq, to: toSq } : null;
+            if (!app.ar.lastMoveGroup) return;
+            while (app.ar.lastMoveGroup.children.length > 0) {
+                const child = app.ar.lastMoveGroup.children[0];
+                app.ar.lastMoveGroup.remove(child);
+                if (child.geometry) child.geometry.dispose();
+                if (child.material) child.material.dispose();
+            }
+            if (!fromSq || !toSq) return;
+
+            [fromSq, toSq].forEach((sq, idx) => {
+                const pos = getPositionFromSquareAR(sq);
+                const isDest = idx === 1;
+                // Soft translucent amber wash on last-move squares
+                const padGeo = new THREE.PlaneGeometry(app.ar.squareSize * 0.92, app.ar.squareSize * 0.92);
+                const padMat = new THREE.MeshBasicMaterial({
+                    color: isDest ? 0xfacc15 : 0xf59e0b,
+                    transparent: true,
+                    opacity: isDest ? 0.22 : 0.14,
+                    depthWrite: false,
+                    side: THREE.DoubleSide
+                });
+                const pad = new THREE.Mesh(padGeo, padMat);
+                pad.rotation.x = -Math.PI / 2;
+                pad.position.set(pos.x, 0.0084, pos.z);
+                app.ar.lastMoveGroup.add(pad);
+
+                // Subtle glowing emissive ring accenting the last-move square
+                const ringGeo = new THREE.RingGeometry(app.ar.squareSize * 0.39, app.ar.squareSize * 0.45, 40);
+                const ringMat = new THREE.MeshStandardMaterial({
+                    color: 0xfacc15,
+                    emissive: new THREE.Color(isDest ? 0xfacc15 : 0xd97706),
+                    emissiveIntensity: isDest ? 1.45 : 0.95,
+                    roughness: 0.25,
+                    metalness: 0.1,
+                    transparent: true,
+                    opacity: isDest ? 0.82 : 0.56,
+                    depthWrite: false,
+                    side: THREE.DoubleSide
+                });
+                const ring = new THREE.Mesh(ringGeo, ringMat);
+                ring.rotation.x = -Math.PI / 2;
+                ring.position.set(pos.x, 0.0089, pos.z);
+                app.ar.lastMoveGroup.add(ring);
+            });
+        }
+
         function showLegalMovesAR(square) {
             clearHighlightsAR();
+            app.ar.selectedSquare = square;
+
+            // Subtle glowing emissive ring + warm floor halo directly beneath the selected piece
+            const selPos = getPositionFromSquareAR(square);
+            const selHaloGeo = new THREE.CircleGeometry(app.ar.squareSize * 0.42, 36);
+            const selHaloMat = new THREE.MeshBasicMaterial({
+                color: 0xfacc15, transparent: true, opacity: 0.20, depthWrite: false, side: THREE.DoubleSide
+            });
+            const selHalo = new THREE.Mesh(selHaloGeo, selHaloMat);
+            selHalo.rotation.x = -Math.PI / 2;
+            selHalo.position.set(selPos.x, 0.0092, selPos.z);
+            app.ar.highlightGroup.add(selHalo);
+
+            const selRingGeo = new THREE.TorusGeometry(app.ar.squareSize * 0.38, app.ar.squareSize * 0.022, 12, 40);
+            const selRingMat = new THREE.MeshStandardMaterial({
+                color: 0xfef08a,
+                emissive: new THREE.Color(0xfacc15),
+                emissiveIntensity: 1.85,
+                roughness: 0.2,
+                metalness: 0.2,
+                transparent: true,
+                opacity: 0.95
+            });
+            const selRing = new THREE.Mesh(selRingGeo, selRingMat);
+            selRing.rotation.x = Math.PI / 2;
+            selRing.position.set(selPos.x, 0.0115, selPos.z);
+            app.ar.highlightGroup.add(selRing);
+            app.ar.selectedRingMesh = selRing;
+
             const moves = app.ar.game.moves({ square: square, verbose: true });
             const grouped = {};
             moves.forEach(move => {
@@ -2651,13 +3854,16 @@
                 app.ar.highlightedEnemyMeshes = [];
             }
             if (app.ar.highlightGroup) {
-                while (app.ar.highlightGroup.children.length > 0) {
-                    const child = app.ar.highlightGroup.children[0];
+                for (let i = app.ar.highlightGroup.children.length - 1; i >= 0; i--) {
+                    const child = app.ar.highlightGroup.children[i];
+                    if (child === app.ar.promoShockwaveMesh || child.userData?.isPersistentShockwave) continue;
                     app.ar.highlightGroup.remove(child);
                     if (child.geometry) child.geometry.dispose();
                     if (child.material) child.material.dispose();
                 }
             }
+            app.ar.selectedSquare = null;
+            app.ar.selectedRingMesh = null;
             app.ar.currentLegalMoves = {};
         }
 
@@ -2706,6 +3912,26 @@
             }
 
             if(app.ar.controls) app.ar.controls.update();
+
+            // Gentle breathing glow on selected piece emissive ring
+            if (app.ar.selectedRingMesh && app.ar.selectedRingMesh.material && !(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)) {
+                const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.0055);
+                app.ar.selectedRingMesh.material.emissiveIntensity = 1.4 + pulse * 0.85;
+            }
+
+            // Mechanic #1: Reused gold promotion shockwave ring scaling 0->2 and fading over 600ms (zero extra render passes)
+            if (app.ar.promoShockwaveAnim && app.ar.promoShockwaveMesh) {
+                const { startTime, duration } = app.ar.promoShockwaveAnim;
+                const t = Math.min(1, (performance.now() - startTime) / duration);
+                const easeOut = 1 - Math.pow(1 - t, 3);
+                const s = 0.05 + 1.95 * easeOut;
+                app.ar.promoShockwaveMesh.scale.set(s, s, 1);
+                app.ar.promoShockwaveMesh.material.opacity = 0.95 * (1 - t);
+                if (t >= 1) {
+                    app.ar.promoShockwaveMesh.visible = false;
+                    app.ar.promoShockwaveAnim = null;
+                }
+            }
 
             app.tickClock(); // Decrement active timer dynamically
 
@@ -3752,57 +4978,340 @@
             return sent;
         };
 
+        app.clearRematchState = () => {
+            if (state.rematch.timeoutId) { clearTimeout(state.rematch.timeoutId); state.rematch.timeoutId = null; }
+            state.rematch = { gameId: null, direction: null, fromName: '', expiresAt: 0, timeoutId: null };
+            const wrap = getEl('rematch-ring-wrap');
+            const offerBanner = getEl('rematch-offer-banner');
+            const btn = getEl('btn-rematch');
+            const btnDecline = getEl('btn-rematch-decline');
+            if (wrap) wrap.classList.remove('has-offer');
+            if (offerBanner) offerBanner.classList.add('hidden');
+            if (btnDecline) btnDecline.classList.add('hidden');
+            if (btn) {
+                btn.disabled = false;
+                btn.innerHTML = `<i data-lucide="swords" class="w-5 h-5 inline-block mr-2"></i> Rematch`;
+                renderIcons();
+            }
+        };
+
+        app.renderRematchOfferUI = () => {
+            const wrap = getEl('rematch-ring-wrap');
+            const offerBanner = getEl('rematch-offer-banner');
+            const offerText = getEl('rematch-offer-text');
+            const btn = getEl('btn-rematch');
+            const btnDecline = getEl('btn-rematch-decline');
+            if (!wrap || !btn) return;
+            const remainingSec = Math.max(0.5, (state.rematch.expiresAt - Date.now()) / 1000);
+            if (state.rematch.direction === 'incoming') {
+                wrap.classList.remove('hidden');
+                // Restart CSS @property conic-gradient countdown cleanly from remaining duration
+                wrap.classList.remove('has-offer');
+                void wrap.offsetWidth;
+                wrap.style.animationDuration = `${remainingSec.toFixed(2)}s, 1.15s`;
+                wrap.classList.add('has-offer');
+                if (offerBanner && offerText) {
+                    offerText.textContent = `${state.rematch.fromName || 'Opponent'} wants a rematch`;
+                    offerBanner.classList.remove('hidden');
+                }
+                if (btnDecline) btnDecline.classList.remove('hidden');
+                btn.disabled = false;
+                btn.innerHTML = `<i data-lucide="swords" class="w-5 h-5 inline-block mr-2"></i> Accept Rematch`;
+                renderIcons();
+            } else if (state.rematch.direction === 'outgoing') {
+                wrap.classList.remove('has-offer');
+                if (offerBanner) offerBanner.classList.add('hidden');
+                if (btnDecline) btnDecline.classList.add('hidden');
+                btn.disabled = true;
+                btn.innerHTML = `<i data-lucide="loader-2" class="w-5 h-5 inline-block mr-2 animate-spin"></i> Waiting (10s)...`;
+                renderIcons();
+            }
+        };
+
+        app.handleIncomingRematchOffer = (msg) => {
+            if (!state.activeGame || state.activeGame.isBot || state.activeGame.id !== msg.gameId) return;
+            app.clearRematchState();
+            const ttlMs = (Number(msg.ttlSeconds) || 10) * 1000;
+            state.rematch = {
+                gameId: msg.gameId,
+                direction: 'incoming',
+                fromName: msg.fromName || state.activeGame.opponent?.name || 'Opponent',
+                expiresAt: Date.now() + ttlMs,
+                timeoutId: setTimeout(() => app.clearRematchState(), ttlMs + 150)
+            };
+            if (app.audio && app.audio.playRematchKnock) app.audio.playRematchKnock();
+            const banner = getEl('game-over-banner');
+            if (banner && banner.classList.contains('hidden')) {
+                app.showGameOverBanner(null, { winnerColor: null, reason: 'Match Completed' });
+            }
+            app.renderRematchOfferUI();
+        };
+
+        app.handleOutgoingRematchAck = (msg) => {
+            if (!state.activeGame || state.activeGame.id !== msg.gameId) return;
+            if (state.rematch.timeoutId) clearTimeout(state.rematch.timeoutId);
+            const ttlMs = (Number(msg.ttlSeconds) || 10) * 1000;
+            state.rematch = {
+                gameId: msg.gameId,
+                direction: 'outgoing',
+                fromName: '',
+                expiresAt: Date.now() + ttlMs,
+                timeoutId: setTimeout(() => {
+                    app.clearRematchState();
+                    app.showToast("Rematch offer timed out.", false);
+                }, ttlMs + 200)
+            };
+            app.renderRematchOfferUI();
+        };
+
+        app.handleRematchDeclined = (msg) => {
+            if (state.rematch.gameId && state.rematch.gameId !== msg.gameId) return;
+            const hadOffer = Boolean(state.rematch.direction);
+            app.clearRematchState();
+            if (hadOffer) app.showToast(msg.reason || "Rematch declined.", false);
+        };
+
         app.requestRematch = async () => {
             if (!state.user || !state.myProfile || !state.activeGame || state.activeGame.isBot) return;
-            const prevMsg = state.messages.find(m => m.id === state.activeGame.id);
-            const opp = state.activeGame.opponent || (prevMsg ? {
-                id: prevMsg.senderId === state.user.uid ? prevMsg.recipientId : prevMsg.senderId,
-                name: prevMsg.senderId === state.user.uid ? prevMsg.recipientName : prevMsg.senderName,
-                avatar: prevMsg.senderId === state.user.uid ? prevMsg.recipientAvatar : prevMsg.senderAvatar,
-                location: prevMsg.location,
-                format: prevMsg.format
-            } : null);
+            const gameId = state.activeGame.id;
+            app.skipRankReveal();
+            app.stopNewOpponentQueue(true);
 
-            if (!opp || !opp.id) {
-                app.showToast("Could not identify opponent for rematch.", true);
+            if (!ws || ws.readyState !== WebSocket.OPEN) {
+                app.showToast("Reconnecting to arena... tap Rematch again in a moment.", true);
+                if (state.user) initWebSocket(state.user.uid);
                 return;
             }
 
-            const btn = getEl('btn-rematch');
+            if (state.rematch.gameId === gameId && state.rematch.direction === 'incoming' && state.rematch.expiresAt > Date.now()) {
+                const btn = getEl('btn-rematch');
+                if (btn) {
+                    btn.disabled = true;
+                    btn.innerHTML = `<i data-lucide="loader-2" class="w-5 h-5 inline-block mr-2 animate-spin"></i> Starting...`;
+                    renderIcons();
+                }
+                ws.send(JSON.stringify({ type: 'REMATCH_ACCEPT', gameId }));
+            } else {
+                ws.send(JSON.stringify({ type: 'REMATCH_OFFER', gameId }));
+                app.handleOutgoingRematchAck({ gameId, ttlSeconds: 10 });
+            }
+        };
+
+        app.declineRematch = () => {
+            const gameId = state.rematch.gameId || state.activeGame?.id;
+            if (gameId && ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: 'REMATCH_DECLINE', gameId }));
+            }
+            app.clearRematchState();
+        };
+
+        app.stopNewOpponentQueue = (silent = false) => {
+            const wasActive = state.requeue.active;
+            if (state.requeue.timerId) { clearInterval(state.requeue.timerId); state.requeue.timerId = null; }
+            if (state.requeue.pollTimerId) { clearInterval(state.requeue.pollTimerId); state.requeue.pollTimerId = null; }
+            state.requeue.active = false;
+            state.requeue.pollBusy = false;
+            if (wasActive && state.user) {
+                apiFetch('/matchmaking/leave', { method: 'POST' }).catch(() => {});
+            }
+            const btn = getEl('btn-new-opponent');
             if (btn) {
-                btn.disabled = true;
-                btn.innerHTML = `<i data-lucide="loader-2" class="w-5 h-5 inline-block mr-2 -mt-1 animate-spin"></i> Sending...`;
-                renderIcons();
-            }
-
-            // Ensure the finished match is marked completed before sending the rematch
-            if (prevMsg && prevMsg.status !== 'completed' && !state.activeGame.resultReported) {
-                await app.reportOnlineMatchResult(null, 'Match Completed');
-            }
-
-            state.matchFormData = {
-                targetId: opp.id,
-                targetName: opp.name || 'Opponent',
-                targetAvatar: opp.avatar || '',
-                location: opp.location || 'Arena Rematch',
-                time: 'Now',
-                format: opp.format || 'Standard Chess',
-                text: 'Rematch!'
-            };
-            const sent = await app.sendMatchRequest(true);
-            if (sent) {
-                state.activeGame = null;
-                app.hideGameOverBanner();
-                if (app.ar.game) app.resetGameAR(true);
-                app.syncArenaControls();
-                const btnFind = getEl('btn-find-match');
-                if (btnFind) { btnFind.innerHTML = 'Waiting...'; btnFind.disabled = true; }
-                app.showToast(`Rematch sent to ${opp.name || 'Opponent'}! Waiting for them to accept...`, false);
-            } else if (btn) {
                 btn.disabled = false;
-                btn.innerHTML = `<i data-lucide="swords" class="w-5 h-5 inline-block mr-2 -mt-1"></i> Rematch`;
+                btn.classList.remove('bg-blue-700', 'ring-2', 'ring-blue-400/60');
+                btn.classList.add('bg-blue-600');
+                btn.innerHTML = `<i data-lucide="radar" class="w-5 h-5 inline-block mr-2"></i> New Opponent`;
                 renderIcons();
             }
+            if (wasActive && !silent) app.showToast("Stopped searching for new opponent.", false);
+        };
+
+        app.queueNewOpponent = async () => {
+            if (!state.user || !state.myProfile) return app.showToast("Authenticating... please wait.");
+            app.skipRankReveal();
+            if (state.requeue.active) {
+                app.stopNewOpponentQueue(false);
+                return;
+            }
+            if (state.myProfile.isIncognito) {
+                return app.showToast("Disable 'Hide me from the map' in your profile to queue.", true);
+            }
+            app.clearRematchState();
+
+            state.requeue.active = true;
+            state.requeue.startedAt = Date.now();
+            const updateBtnTimer = () => {
+                const btn = getEl('btn-new-opponent');
+                if (!btn || !state.requeue.active) return;
+                const secs = Math.floor((Date.now() - state.requeue.startedAt) / 1000);
+                const m = Math.floor(secs / 60);
+                const s = String(secs % 60).padStart(2, '0');
+                btn.classList.remove('bg-blue-600');
+                btn.classList.add('bg-blue-700', 'ring-2', 'ring-blue-400/60');
+                btn.innerHTML = `<i data-lucide="loader-2" class="w-4 h-4 inline-block mr-2 animate-spin"></i> Searching… ${m}:${s}`;
+                renderIcons();
+            };
+            updateBtnTimer();
+
+            const tryJoin = async () => {
+                if (!state.requeue.active || state.requeue.pollBusy) return;
+                state.requeue.pollBusy = true;
+                try {
+                    const res = await apiFetch('/matchmaking/join', { method: 'POST' });
+                    if (res.ok) {
+                        const data = await res.json();
+                        if (data.status === 'matched' && data.messageId) {
+                            app.stopNewOpponentQueue(true);
+                            if (data.message) {
+                                const idx = state.messages.findIndex(m => m.id === data.message.id);
+                                if (idx >= 0) state.messages[idx] = data.message;
+                                else state.messages.unshift(data.message);
+                            }
+                            const newColor = data.color || 'w';
+                            if (state.mainSubView === 'arena' && app.ar.boardGroup && app.ar.game) {
+                                app.startInstantMatchAR(data.messageId, newColor, data.message);
+                            } else {
+                                app.enterArena(data.messageId, newColor);
+                            }
+                            app.fetchMessages();
+                            app.showToast(`New match found! You play as ${newColor === 'w' ? 'White' : 'Black'}.`, false);
+                        }
+                    } else {
+                        const err = await res.json().catch(() => ({}));
+                        app.stopNewOpponentQueue(true);
+                        app.showToast(err.detail || "Could not join matchmaking queue.", true);
+                    }
+                } catch (e) {
+                    console.warn("New opponent queue poll error:", e);
+                } finally {
+                    state.requeue.pollBusy = false;
+                }
+            };
+
+            state.requeue.timerId = setInterval(updateBtnTimer, 1000);
+            state.requeue.pollTimerId = setInterval(tryJoin, 2000);
+            await tryJoin();
+        };
+
+        // Mechanic #2: Instant in-place 3D board reset (<700ms staggered fly-back without rebuilding the scene)
+        app.animateBoardResetAR = async (newColor) => {
+            if (!app.ar.boardGroup || !app.ar.game) return;
+            if (typeof app.ar.boardResetCancel === 'function') {
+                app.ar.boardResetCancel();
+                app.ar.boardResetCancel = null;
+            }
+
+            const reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+            clearHighlightsAR();
+            updateLastMoveHighlightsAR(null, null);
+            app.ar.game.reset();
+            app.resetClock();
+            app.bot.isThinking = false;
+            state.promotionPending = null;
+            app.setupBoardForColor(newColor);
+            app.updateGameStatusAR();
+            app.updateClockUI();
+
+            if (reducedMotion) {
+                syncBoardToGameAR();
+                app.ar.isAnimating = false;
+                return;
+            }
+
+            // Collect all existing piece meshes (both on-board and captured trays) grouped by color+type
+            const pool = {};
+            const allExisting = [
+                ...Object.values(app.ar.pieceMeshes || {}),
+                ...(app.ar.capturedMeshes || [])
+            ];
+            allExisting.forEach(mesh => {
+                if (!mesh || !mesh.userData) return;
+                const key = `${mesh.userData.color}_${mesh.userData.type}`;
+                if (!pool[key]) pool[key] = [];
+                pool[key].push(mesh);
+            });
+
+            const startBoard = app.ar.game.board();
+            const flightTasks = [];
+            let staggerIndex = 0;
+            let cancelled = false;
+
+            const finalizeImmediate = () => {
+                if (cancelled) return;
+                cancelled = true;
+                app.ar.boardResetCancel = null;
+                syncBoardToGameAR();
+                app.ar.isAnimating = false;
+                app.updateGameStatusAR();
+                app.updateClockUI();
+            };
+            app.ar.boardResetCancel = finalizeImmediate;
+            app.ar.isAnimating = true;
+
+            for (let rank = 0; rank < 8; rank++) {
+                for (let file = 0; file < 8; file++) {
+                    const piece = startBoard[rank][file];
+                    if (!piece) continue;
+                    const sq = String.fromCharCode(97 + file) + (8 - rank);
+                    const targetPos = getPositionFromSquareAR(sq);
+                    const key = `${piece.color}_${piece.type}`;
+                    const mesh = pool[key] && pool[key].length > 0 ? pool[key].pop() : null;
+                    if (!mesh) continue;
+                    const startPos = mesh.position.clone();
+                    const dist = Math.hypot(targetPos.x - startPos.x, targetPos.z - startPos.z);
+                    if (dist < 0.002) continue;
+                    const delayMs = staggerIndex * 15; // Staggered 15ms apart; 32 pieces * 15ms + 210ms flight <= 690ms
+                    staggerIndex++;
+                    flightTasks.push(new Promise(resolve => {
+                        setTimeout(() => {
+                            if (cancelled) { resolve(); return; }
+                            app.animatePiece(mesh, startPos, targetPos, 210, 0.055).then(resolve);
+                        }, delayMs);
+                    }));
+                }
+            }
+
+            if (flightTasks.length > 0) {
+                await Promise.all(flightTasks);
+            }
+            if (!cancelled) {
+                app.ar.boardResetCancel = null;
+                syncBoardToGameAR();
+                app.ar.isAnimating = false;
+                app.updateGameStatusAR();
+                app.updateClockUI();
+            }
+        };
+
+        app.startInstantMatchAR = async (msgId, color, matchObj = null) => {
+            const msg = matchObj || state.messages.find(m => m.id === msgId);
+            const isSender = msg ? msg.senderId === state.user?.uid : (color === 'w');
+            const oppName = msg ? (isSender ? msg.recipientName : msg.senderName) : 'Opponent';
+            const opponent = msg ? {
+                id: isSender ? msg.recipientId : msg.senderId,
+                name: oppName,
+                avatar: isSender ? msg.recipientAvatar : msg.senderAvatar,
+                location: msg.location,
+                format: msg.format
+            } : null;
+
+            state.savedLocalGame = null;
+            state.lastRankRevealGameId = null;
+            state.activeGame = {
+                id: msgId,
+                myColor: color,
+                isBot: false,
+                resultReported: false,
+                opponent
+            };
+
+            const topLabel = getEl('ui-clock-top-label');
+            const bottomLabel = getEl('ui-clock-bottom-label');
+            if (topLabel) topLabel.innerText = oppName || 'Opponent';
+            if (bottomLabel && state.myProfile?.name) bottomLabel.innerText = state.myProfile.name;
+
+            app.hideGameOverBanner();
+            app.syncArenaControls();
+            await app.animateBoardResetAR(color);
         };
 
         app.updateMsgStatus = async (msgId, status) => {

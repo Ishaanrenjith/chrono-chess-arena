@@ -414,47 +414,77 @@ class DBBlock(Base):
 # Create tables & run safe additive migrations
 Base.metadata.create_all(bind=engine)
 
-_READ_COL_QUOTED = "`read`" if engine.dialect.name == "mysql" else '"read"'
+
+def _quote_ident(name: str) -> str:
+    return f"`{name}`" if engine.dialect.name == "mysql" else f'"{name}"'
+
+
 _BOOL_FALSE = "FALSE" if engine.dialect.name == "postgresql" else "0"
 
-_MIGRATIONS = [
-    "ALTER TABLE players ADD COLUMN lat FLOAT",
-    "ALTER TABLE players ADD COLUMN lng FLOAT",
-    "ALTER TABLE players ADD COLUMN wins INTEGER DEFAULT 0",
-    "ALTER TABLE players ADD COLUMN losses INTEGER DEFAULT 0",
-    "ALTER TABLE players ADD COLUMN elo INTEGER DEFAULT 1200",
-    "ALTER TABLE players ADD COLUMN platform VARCHAR(50)",
-    "ALTER TABLE players ADD COLUMN linkedUsername VARCHAR(255)",
-    "ALTER TABLE players ADD COLUMN updatedAt FLOAT",
-    f"ALTER TABLE players ADD COLUMN hasRanked BOOLEAN DEFAULT {_BOOL_FALSE}",
-    f"ALTER TABLE players ADD COLUMN isPremium BOOLEAN DEFAULT {_BOOL_FALSE}",
-    "ALTER TABLE players ADD COLUMN tier VARCHAR(50) DEFAULT 'free'",
-    "ALTER TABLE players ADD COLUMN stripeCustomerId VARCHAR(255)",
-    "ALTER TABLE players ADD COLUMN stripeSubscriptionId VARCHAR(255)",
-    f"ALTER TABLE players ADD COLUMN isIncognito BOOLEAN DEFAULT {_BOOL_FALSE}",
-    f"ALTER TABLE players ADD COLUMN isBot BOOLEAN DEFAULT {_BOOL_FALSE}",
-    f"ALTER TABLE players ADD COLUMN isBanned BOOLEAN DEFAULT {_BOOL_FALSE}",
-    "ALTER TABLE players ADD COLUMN warnings INTEGER DEFAULT 0",
-    f"ALTER TABLE players ADD COLUMN ageConfirmed BOOLEAN DEFAULT {_BOOL_FALSE}",
-    "ALTER TABLE players ADD COLUMN ageConfirmedAt FLOAT",
-    "ALTER TABLE players ADD COLUMN locationUpdatedAt FLOAT",
-    "ALTER TABLE reports ADD COLUMN status VARCHAR(50) DEFAULT 'open'",
-    "ALTER TABLE reports ADD COLUMN adminAction VARCHAR(100)",
-    "ALTER TABLE reports ADD COLUMN resolvedAt FLOAT",
-    "ALTER TABLE market_items ADD COLUMN imageUrl TEXT",
-    "ALTER TABLE market_items ADD COLUMN views INTEGER DEFAULT 0",
-    "ALTER TABLE market_items ADD COLUMN interactions INTEGER DEFAULT 0",
-    "ALTER TABLE messages ADD COLUMN timestamp FLOAT",
-    "ALTER TABLE messages ADD COLUMN chatLogs JSON",
-    f"ALTER TABLE messages ADD COLUMN {_READ_COL_QUOTED} BOOLEAN DEFAULT {_BOOL_FALSE}",
-    "ALTER TABLE messages ADD COLUMN format VARCHAR(255)",
-    "ALTER TABLE messages ADD COLUMN salt VARCHAR(255)",
+_COLUMN_MIGRATIONS = [
+    ("players", "lat", "FLOAT"),
+    ("players", "lng", "FLOAT"),
+    ("players", "wins", "INTEGER DEFAULT 0"),
+    ("players", "losses", "INTEGER DEFAULT 0"),
+    ("players", "elo", "INTEGER DEFAULT 1200"),
+    ("players", "platform", "VARCHAR(50)"),
+    ("players", "linkedUsername", "VARCHAR(255)"),
+    ("players", "updatedAt", "FLOAT"),
+    ("players", "hasRanked", f"BOOLEAN DEFAULT {_BOOL_FALSE}"),
+    ("players", "isPremium", f"BOOLEAN DEFAULT {_BOOL_FALSE}"),
+    ("players", "tier", "VARCHAR(50) DEFAULT 'free'"),
+    ("players", "stripeCustomerId", "VARCHAR(255)"),
+    ("players", "stripeSubscriptionId", "VARCHAR(255)"),
+    ("players", "isIncognito", f"BOOLEAN DEFAULT {_BOOL_FALSE}"),
+    ("players", "isBot", f"BOOLEAN DEFAULT {_BOOL_FALSE}"),
+    ("players", "isBanned", f"BOOLEAN DEFAULT {_BOOL_FALSE}"),
+    ("players", "warnings", "INTEGER DEFAULT 0"),
+    ("players", "ageConfirmed", f"BOOLEAN DEFAULT {_BOOL_FALSE}"),
+    ("players", "ageConfirmedAt", "FLOAT"),
+    ("players", "locationUpdatedAt", "FLOAT"),
+    ("reports", "status", "VARCHAR(50) DEFAULT 'open'"),
+    ("reports", "adminAction", "VARCHAR(100)"),
+    ("reports", "resolvedAt", "FLOAT"),
+    ("market_items", "imageUrl", "TEXT"),
+    ("market_items", "views", "INTEGER DEFAULT 0"),
+    ("market_items", "interactions", "INTEGER DEFAULT 0"),
+    ("messages", "timestamp", "FLOAT"),
+    ("messages", "chatLogs", "JSON"),
+    ("messages", "read", f"BOOLEAN DEFAULT {_BOOL_FALSE}"),
+    ("messages", "format", "VARCHAR(255)"),
+    ("messages", "salt", "VARCHAR(255)"),
 ]
 
-for _query in _MIGRATIONS:
+for _table, _col, _col_def in _COLUMN_MIGRATIONS:
+    # On PostgreSQL, repair any mixed-case columns that earlier unquoted ALTER TABLE statements folded to lowercase
+    if engine.dialect.name == "postgresql" and _col != _col.lower():
+        try:
+            with engine.begin() as conn:
+                existing = {
+                    row[0]
+                    for row in conn.execute(
+                        text(
+                            "SELECT column_name FROM information_schema.columns "
+                            "WHERE table_schema = 'public' AND table_name = :t"
+                        ),
+                        {"t": _table},
+                    ).fetchall()
+                }
+                if _col not in existing and _col.lower() in existing:
+                    conn.execute(
+                        text(
+                            f'ALTER TABLE "{_table}" RENAME COLUMN "{_col.lower()}" TO "{_col}"'
+                        )
+                    )
+        except Exception:
+            pass
     try:
         with engine.begin() as conn:
-            conn.execute(text(_query))
+            conn.execute(
+                text(
+                    f"ALTER TABLE {_quote_ident(_table)} ADD COLUMN {_quote_ident(_col)} {_col_def}"
+                )
+            )
     except Exception:
         pass
 
@@ -916,6 +946,70 @@ manager = ConnectionManager()
 matchmaking_queue: Dict[str, Dict[str, Any]] = {}
 matchmaking_lock = asyncio.Lock()
 MATCHMAKING_TTL_SECONDS = 60.0
+
+# Instant in-room rematch offers keyed by previous gameId -> {fromId, toId, expiresAt, ...}
+rematch_offers: Dict[str, Dict[str, Any]] = {}
+rematch_lock = asyncio.Lock()
+REMATCH_OFFER_TTL_SECONDS = 10.0
+
+
+async def _dispatch_match_found(matched_msg: DBMessage, is_rematch: bool = False) -> dict:
+    formatted = format_message(matched_msg)
+    white_uid = matched_msg.senderId
+    black_uid = matched_msg.recipientId
+    await manager.send_personal_message(
+        {
+            "type": "MATCH_FOUND",
+            "messageId": matched_msg.id,
+            "color": "w",
+            "isRematch": is_rematch,
+            "message": formatted,
+        },
+        white_uid,
+    )
+    await manager.send_personal_message(
+        {
+            "type": "MATCH_FOUND",
+            "messageId": matched_msg.id,
+            "color": "b",
+            "isRematch": is_rematch,
+            "message": formatted,
+        },
+        black_uid,
+    )
+    return formatted
+
+
+def _create_accepted_match_row(
+    db: Session,
+    white_player: DBPlayer,
+    black_player: DBPlayer,
+    location: str = "Global Quick Match",
+    fmt: str = "10+0 Rapid",
+    text_msg: str = "Quick Match paired!",
+) -> DBMessage:
+    new_match = DBMessage(
+        id=str(uuid.uuid4()),
+        senderId=white_player.id,
+        recipientId=black_player.id,
+        senderName=white_player.name or "Player",
+        recipientName=black_player.name or "Player",
+        senderAvatar=_sanitize_url(white_player.avatar),
+        recipientAvatar=_sanitize_url(black_player.avatar),
+        text=text_msg,
+        location=location or "Global Quick Match",
+        time="Now",
+        format=fmt or "10+0 Rapid",
+        status="accepted",
+        read=True,
+        chatLogs=[],
+        timestamp=time.time(),
+        salt=secrets.token_hex(16),
+    )
+    db.add(new_match)
+    db.commit()
+    db.refresh(new_match)
+    return new_match
 
 
 def _haversine_miles(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
@@ -1934,28 +2028,14 @@ async def join_matchmaking(
                 db.refresh(existing_active)
                 matched_msg = existing_active
             else:
-                new_match = DBMessage(
-                    id=str(uuid.uuid4()),
-                    senderId=opp_player.id,
-                    recipientId=uid,
-                    senderName=opp_player.name or "Player",
-                    recipientName=db_player.name or "Player",
-                    senderAvatar=_sanitize_url(opp_player.avatar),
-                    recipientAvatar=_sanitize_url(db_player.avatar),
-                    text="Quick Match paired!",
+                matched_msg = _create_accepted_match_row(
+                    db,
+                    white_player=opp_player,
+                    black_player=db_player,
                     location="Global Quick Match",
-                    time="Now",
-                    format="10+0 Rapid",
-                    status="accepted",
-                    read=True,
-                    chatLogs=[],
-                    timestamp=now,
-                    salt=secrets.token_hex(16),
+                    fmt="10+0 Rapid",
+                    text_msg="Quick Match paired!",
                 )
-                db.add(new_match)
-                db.commit()
-                db.refresh(new_match)
-                matched_msg = new_match
         else:
             matchmaking_queue[uid] = {
                 "uid": uid,
@@ -1965,17 +2045,8 @@ async def join_matchmaking(
             }
 
     if matched_msg and matched_opp_id:
-        formatted = format_message(matched_msg)
+        formatted = await _dispatch_match_found(matched_msg, is_rematch=False)
         white_uid = matched_msg.senderId
-        black_uid = matched_msg.recipientId
-        await manager.send_personal_message(
-            {"type": "MATCH_FOUND", "messageId": matched_msg.id, "color": "w", "message": formatted},
-            white_uid,
-        )
-        await manager.send_personal_message(
-            {"type": "MATCH_FOUND", "messageId": matched_msg.id, "color": "b", "message": formatted},
-            black_uid,
-        )
         my_color = "w" if uid == white_uid else "b"
         return {
             "status": "matched",
@@ -2179,11 +2250,23 @@ async def update_message(
                 # Zero-sum ELO calculation for all real-player matches (Ranked is FREE for everyone)
                 if not getattr(winner, "isBot", False) and not getattr(loser, "isBot", False):
                     k_factor = 32
-                    expected_winner = 1 / (1 + 10 ** (((loser.elo or 1200) - (winner.elo or 1200)) / 400))
+                    winner_old = int(winner.elo or 1200)
+                    loser_old = int(loser.elo or 1200)
+                    expected_winner = 1 / (1 + 10 ** ((loser_old - winner_old) / 400))
                     win_gain = max(1, int(round(k_factor * (1 - expected_winner))))
-                    winner.elo = (winner.elo or 1200) + win_gain
-                    loser.elo = max(100, (loser.elo or 1200) - win_gain)
-                    elo_delta = {"winnerId": winner.id, "loserId": loser.id, "delta": win_gain}
+                    winner_new = winner_old + win_gain
+                    loser_new = max(100, loser_old - win_gain)
+                    winner.elo = winner_new
+                    loser.elo = loser_new
+                    elo_delta = {
+                        "winnerId": winner.id,
+                        "loserId": loser.id,
+                        "delta": win_gain,
+                        "winnerOld": winner_old,
+                        "winnerNew": winner_new,
+                        "loserOld": loser_old,
+                        "loserNew": loser_new,
+                    }
                     current_logs.append(
                         {
                             "senderId": "system",
@@ -2851,10 +2934,138 @@ async def websocket_endpoint(
                     if formatted_player:
                         await manager.broadcast_radar_update(formatted_player, exclude_uids=blocked_peers)
 
+            elif data.get("type") in ("REMATCH_OFFER", "REMATCH_ACCEPT", "REMATCH_DECLINE"):
+                msg_type = data.get("type")
+                game_id = str(data.get("gameId") or "").strip()
+                if not game_id:
+                    continue
+
+                now_ts = time.time()
+                new_match_to_dispatch = None
+                notify_peer = None
+                notify_self = None
+
+                async with rematch_lock:
+                    # Prune expired offers
+                    expired_games = [
+                        gid for gid, offer in rematch_offers.items() if float(offer.get("expiresAt", 0)) <= now_ts
+                    ]
+                    for gid in expired_games:
+                        rematch_offers.pop(gid, None)
+
+                    db = SessionLocal()
+                    try:
+                        prev_msg = db.query(DBMessage).filter(DBMessage.id == game_id).first()
+                        if not prev_msg or user_id not in (prev_msg.senderId, prev_msg.recipientId):
+                            notify_self = {"type": "REMATCH_DECLINE", "gameId": game_id, "reason": "Match not found"}
+                        else:
+                            opp_id = prev_msg.recipientId if prev_msg.senderId == user_id else prev_msg.senderId
+                            me_player = db.query(DBPlayer).filter(DBPlayer.id == user_id).first()
+                            opp_player = db.query(DBPlayer).filter(DBPlayer.id == opp_id).first()
+                            blocked_peers = _get_blocked_peer_ids(db, user_id)
+
+                            if (
+                                not me_player
+                                or not opp_player
+                                or getattr(me_player, "isBanned", False)
+                                or getattr(opp_player, "isBanned", False)
+                                or opp_id in blocked_peers
+                            ):
+                                rematch_offers.pop(game_id, None)
+                                notify_self = {"type": "REMATCH_DECLINE", "gameId": game_id, "reason": "Rematch unavailable"}
+                            elif msg_type == "REMATCH_DECLINE":
+                                existing = rematch_offers.pop(game_id, None)
+                                if existing:
+                                    notify_peer = (
+                                        opp_id,
+                                        {"type": "REMATCH_DECLINE", "gameId": game_id, "fromId": user_id, "reason": "Rematch declined"},
+                                    )
+                            else:
+                                existing = rematch_offers.get(game_id)
+                                # Mutual acceptance: either explicit REMATCH_ACCEPT against peer's active offer,
+                                # or both players tapped REMATCH_OFFER within the 10s window
+                                can_accept = (
+                                    existing is not None
+                                    and float(existing.get("expiresAt", 0)) > now_ts
+                                    and existing.get("fromId") == opp_id
+                                )
+                                if msg_type == "REMATCH_ACCEPT" and not can_accept:
+                                    rematch_offers.pop(game_id, None)
+                                    notify_self = {"type": "REMATCH_DECLINE", "gameId": game_id, "reason": "Rematch offer expired"}
+                                elif can_accept:
+                                    rematch_offers.pop(game_id, None)
+                                    # Ensure previous game is closed before spawning the swapped-color rematch
+                                    if prev_msg.status != "completed":
+                                        prev_msg.status = "completed"
+                                        db.commit()
+                                    # Swap colors relative to previous match (previous recipient becomes new White)
+                                    prev_white_id = prev_msg.senderId
+                                    new_white = opp_player if opp_player.id != prev_white_id else me_player
+                                    new_black = me_player if new_white.id == opp_player.id else opp_player
+                                    new_match_to_dispatch = _create_accepted_match_row(
+                                        db,
+                                        white_player=new_white,
+                                        black_player=new_black,
+                                        location=prev_msg.location or "Arena Rematch",
+                                        fmt=prev_msg.format or "10+0 Rapid",
+                                        text_msg="Instant Rematch!",
+                                    )
+                                    matchmaking_queue.pop(me_player.id, None)
+                                    matchmaking_queue.pop(opp_player.id, None)
+                                else:
+                                    expires_at = now_ts + REMATCH_OFFER_TTL_SECONDS
+                                    rematch_offers[game_id] = {
+                                        "fromId": user_id,
+                                        "toId": opp_id,
+                                        "expiresAt": expires_at,
+                                    }
+                                    notify_peer = (
+                                        opp_id,
+                                        {
+                                            "type": "REMATCH_OFFER",
+                                            "gameId": game_id,
+                                            "fromId": user_id,
+                                            "fromName": me_player.name or "Opponent",
+                                            "expiresAt": expires_at,
+                                            "ttlSeconds": int(REMATCH_OFFER_TTL_SECONDS),
+                                        },
+                                    )
+                                    notify_self = {
+                                        "type": "REMATCH_SENT",
+                                        "gameId": game_id,
+                                        "expiresAt": expires_at,
+                                        "ttlSeconds": int(REMATCH_OFFER_TTL_SECONDS),
+                                    }
+                    finally:
+                        db.close()
+
+                if new_match_to_dispatch is not None:
+                    await _dispatch_match_found(new_match_to_dispatch, is_rematch=True)
+                if notify_peer is not None:
+                    await manager.send_personal_message(notify_peer[1], notify_peer[0])
+                if notify_self is not None:
+                    await manager.send_personal_message(notify_self, user_id)
+
     except WebSocketDisconnect:
         removed_active = manager.disconnect(user_id, websocket)
         if removed_active:
             matchmaking_queue.pop(user_id, None)
+            # Clear any pending rematch offers involving the disconnected player
+            cancelled_peers: List[Tuple[str, str]] = []
+            async with rematch_lock:
+                for gid, offer in list(rematch_offers.items()):
+                    if offer.get("fromId") == user_id or offer.get("toId") == user_id:
+                        peer = offer.get("toId") if offer.get("fromId") == user_id else offer.get("fromId")
+                        rematch_offers.pop(gid, None)
+                        if peer:
+                            cancelled_peers.append((peer, gid))
+            for peer_id, gid in cancelled_peers:
+                asyncio.create_task(
+                    manager.send_personal_message(
+                        {"type": "REMATCH_DECLINE", "gameId": gid, "fromId": user_id, "reason": "Opponent disconnected"},
+                        peer_id,
+                    )
+                )
             db = SessionLocal()
             formatted_player = None
             blocked_peers = set()
