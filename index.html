@@ -382,7 +382,16 @@
                 aggression: 65,
                 chaosRate: 10,
                 speed: 'blitz'
-            }
+            },
+            friendsModalOpen: false,
+            friendsData: { friendCode: '', friends: [], incomingRequests: [], outgoingRequests: [] },
+            hangoutLinkInfo: null, // { code, url }
+            pendingHangoutCode: (() => {
+                try { return new URLSearchParams(window.location.search).get('hangout') || null; } catch (e) { return null; }
+            })(),
+            shopModalOpen: false,
+            shopData: { themes: [], unlockedThemes: ['classic_studio'], activeTheme: 'classic_studio', billingEnabled: false },
+            previewThemeId: null
         };
 
         window.app = {};
@@ -500,14 +509,47 @@
                             else state.messages.unshift(msg.message);
                         }
                         const newColor = msg.color || 'w';
+                        const matchRoomTheme = msg.roomTheme || msg.message?.roomTheme || null;
+                        const isHangoutRoom = Boolean(msg.isHangout || msg.message?.isHangout);
                         if (state.mainSubView === 'arena' && app.ar.boardGroup && app.ar.game) {
                             app.startInstantMatchAR(msg.messageId, newColor, msg.message);
                         } else {
                             app.enterArena(msg.messageId, newColor);
                         }
+                        if (state.activeGame) {
+                            state.activeGame.isHangout = isHangoutRoom;
+                            state.activeGame.hangoutCode = msg.hangoutCode || msg.message?.hangoutCode || null;
+                            state.activeGame.roomTheme = matchRoomTheme || 'classic_studio';
+                        }
+                        if (matchRoomTheme && app.themeShop) {
+                            app.themeShop.applyTheme3D(matchRoomTheme, true);
+                        }
+                        if (app.facecam) app.facecam.syncControlsUI();
                         app.fetchMessages();
                         const colorLabel = newColor === 'w' ? 'White' : 'Black';
-                        app.showToast(msg.isRematch ? `Rematch started! You play as ${colorLabel}.` : `Match found! You play as ${colorLabel}.`, false);
+                        app.showToast(
+                            isHangoutRoom
+                                ? `Private Hangout live! You play as ${colorLabel}.`
+                                : (msg.isRematch ? `Rematch started! You play as ${colorLabel}.` : `Match found! You play as ${colorLabel}.`),
+                            false
+                        );
+                    } else if (msg.type === 'FRIEND_REQUEST') {
+                        app.friends.fetch();
+                        app.showToast(`Friend request from ${msg.fromName || 'a player'}!`, false);
+                    } else if (msg.type === 'FRIEND_UPDATE') {
+                        app.friends.fetch();
+                        if (msg.action === 'accepted') app.showToast(`${msg.fromName || 'Friend'} accepted your friend request!`, false);
+                    } else if (msg.type === 'THEME_UNLOCKED' && msg.themeId) {
+                        app.themeShop.handleUnlockedEvent(msg);
+                    } else if (msg.type === 'ROOM_THEME_UPDATE' && msg.themeId) {
+                        if (state.activeGame && !state.activeGame.isBot && state.activeGame.id === msg.gameId) {
+                            state.activeGame.roomTheme = msg.themeId;
+                            app.themeShop.applyTheme3D(msg.themeId, true);
+                            const tInfo = HANGOUT_THEMES_3D[msg.themeId];
+                            app.showToast(`${msg.hostName || 'Host'} switched room theme to ${tInfo ? tInfo.name : msg.themeId}!`, false);
+                        }
+                    } else if (msg.type === 'rtc_offer' || msg.type === 'rtc_answer' || msg.type === 'rtc_ice' || msg.type === 'rtc_leave') {
+                        if (app.facecam) app.facecam.handleSignal(msg);
                     } else if (msg.type === 'REMATCH_OFFER' && msg.gameId) {
                         app.handleIncomingRematchOffer(msg);
                     } else if (msg.type === 'REMATCH_SENT' && msg.gameId) {
@@ -594,6 +636,7 @@
 
         window.addEventListener('beforeunload', () => {
             if (wsReconnectTimer) clearTimeout(wsReconnectTimer);
+            if (app.facecam && app.facecam.active) app.facecam.stop(true);
             if (ws) { ws.onclose = null; ws.close(); }
             if (state.user && state.myProfile && state.myProfile.isOnline && state.authToken) {
                 try {
@@ -1750,6 +1793,57 @@
             playWaves: function() { const n = this.ctx.createBufferSource(); n.buffer = this.noiseBuffer || this.createNoiseBuffer(); n.loop = true; const f = this.ctx.createBiquadFilter(); f.type = 'lowpass'; f.Q.value = 1; const lF = this.ctx.createOscillator(); lF.type = 'sine'; lF.frequency.value = 0.12; const lFG = this.ctx.createGain(); lFG.gain.value = 600; lF.connect(lFG); lFG.connect(f.frequency); f.frequency.value = 800; const g = this.ctx.createGain(); const lG = this.ctx.createOscillator(); lG.type = 'sine'; lG.frequency.value = 0.12; const lGG = this.ctx.createGain(); lGG.gain.value = 0.15; lG.connect(lGG); lGG.connect(g.gain); g.gain.value = 0.2; n.connect(f); f.connect(g); g.connect(this.ctx.destination); n.start(); lF.start(); lG.start(); this.nodes.push(n, lF, lG); },
             playBirds: function() { const s = this; function chirp() { if (!s.isAmbientPlaying) return; const o = s.ctx.createOscillator(); const g = s.ctx.createGain(); o.connect(g); g.connect(s.ctx.destination); o.type = 'sine'; const t = s.ctx.currentTime; const sF = 2000 + Math.random() * 1500; o.frequency.setValueAtTime(sF, t); o.frequency.exponentialRampToValueAtTime(sF + 800, t + 0.1); o.frequency.exponentialRampToValueAtTime(sF - 400, t + 0.2); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.08, t + 0.05); g.gain.linearRampToValueAtTime(0, t + 0.2); o.start(t); o.stop(t + 0.25); s.birdTimeout = setTimeout(chirp, Math.random() * 5000 + 1000); } chirp(); },
             playCityHum: function() { const n = this.ctx.createBufferSource(); n.buffer = this.noiseBuffer || this.createNoiseBuffer(); n.loop = true; const f = this.ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 150; const g = this.ctx.createGain(); g.gain.value = 0.4; n.connect(f); f.connect(g); g.connect(this.ctx.destination); n.start(); this.nodes.push(n); },
+            playThemeAmbient: function(themeId) {
+                this.stopAmbient();
+                if (!this.isAmbientPlaying) return;
+                if (!this.init()) return;
+                const dest = this.master || this.ctx.destination;
+                let title = 'Classic Studio Tone';
+                if (themeId === 'midnight_neon_rooftop') {
+                    this.playCityHum();
+                    const pad = this.ctx.createOscillator(); const padG = this.ctx.createGain();
+                    pad.type = 'triangle'; pad.frequency.value = 110;
+                    padG.gain.value = 0.04;
+                    pad.connect(padG); padG.connect(dest); pad.start();
+                    this.nodes.push(pad, padG);
+                    title = 'Neon Rooftop Skyline';
+                } else if (themeId === 'cozy_rainy_cabin') {
+                    // Warm rain + fireplace low rumble
+                    const n = this.ctx.createBufferSource(); n.buffer = this.noiseBuffer || this.createNoiseBuffer(); n.loop = true;
+                    const lp = this.ctx.createBiquadFilter(); lp.type = 'bandpass'; lp.frequency.value = 1100; lp.Q.value = 0.7;
+                    const g = this.ctx.createGain(); g.gain.value = 0.14;
+                    n.connect(lp); lp.connect(g); g.connect(dest); n.start();
+                    const hearth = this.ctx.createOscillator(); const hg = this.ctx.createGain();
+                    hearth.type = 'sine'; hearth.frequency.value = 68; hg.gain.value = 0.06;
+                    hearth.connect(hg); hg.connect(dest); hearth.start();
+                    this.nodes.push(n, lp, g, hearth, hg);
+                    title = 'Cozy Cabin Rain & Hearth';
+                } else if (themeId === 'royal_gold_emerald') {
+                    [146.83, 220.0, 293.66].forEach(freq => {
+                        const o = this.ctx.createOscillator(); const g = this.ctx.createGain();
+                        o.type = 'sine'; o.frequency.value = freq; g.gain.value = 0.025;
+                        o.connect(g); g.connect(dest); o.start();
+                        this.nodes.push(o, g);
+                    });
+                    title = 'Royal Salon Resonance';
+                } else if (themeId === 'obsidian_void') {
+                    [55.0, 82.41, 164.81].forEach((freq, idx) => {
+                        const o = this.ctx.createOscillator(); const g = this.ctx.createGain();
+                        o.type = idx === 0 ? 'sine' : 'triangle'; o.frequency.value = freq; g.gain.value = idx === 0 ? 0.055 : 0.022;
+                        o.connect(g); g.connect(dest); o.start();
+                        this.nodes.push(o, g);
+                    });
+                    title = 'Obsidian Void Drone';
+                } else {
+                    const n = this.ctx.createBufferSource(); n.buffer = this.noiseBuffer || this.createNoiseBuffer(); n.loop = true;
+                    const f = this.ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 240;
+                    const g = this.ctx.createGain(); g.gain.value = 0.08;
+                    n.connect(f); f.connect(g); g.connect(dest); n.start();
+                    this.nodes.push(n, f, g);
+                }
+                const titleEl = document.getElementById('music-title');
+                if (titleEl) titleEl.innerText = title;
+            },
             stopAmbient: function() { this.nodes.forEach(n => { try { n.stop(); } catch(e){} try { n.disconnect(); } catch(e){} }); this.nodes = []; if (this.birdTimeout) clearTimeout(this.birdTimeout); },
             updateAmbientForScene: function(url) { this.stopAmbient(); if (!this.isAmbientPlaying) return; if (!this.ctx) this.init(); const name = (url || '').toLowerCase(); let title = "Silent Room Tone"; if (name.includes('venice') || name.includes('lake') || name.includes('quarry') || name.includes('greenwich')) { this.playWaves(); title = "Nature Sounds"; } if (name.includes('esplanade') || name.includes('quarry') || name.includes('lake') || name.includes('park')) { this.playBirds(); title = title === "Silent Room Tone" ? "Nature & Birds" : title + " & Birds"; } if (name.includes('city') || name.includes('overpass') || name.includes('street')) { this.playCityHum(); title = "Distant City Traffic"; } const titleEl = document.getElementById('music-title'); if(titleEl) titleEl.innerText = title; },
             toggleAmbient: function() { this.init(); if (this.isAmbientPlaying) { this.isAmbientPlaying = false; this.stopAmbient(); document.getElementById('icon-play-pause').setAttribute('data-lucide', 'play'); document.getElementById('music-visualizer').classList.remove('text-yellow-500', 'animate-pulse'); document.getElementById('music-visualizer').classList.add('text-neutral-600'); document.getElementById('music-title').innerText = "Ambient Audio Paused"; lucide.createIcons(); } else { this.isAmbientPlaying = true; this.updateAmbientForScene(app.ar.currentSceneUrl); document.getElementById('icon-play-pause').setAttribute('data-lucide', 'pause'); document.getElementById('music-visualizer').classList.remove('text-neutral-600'); document.getElementById('music-visualizer').classList.add('text-yellow-500', 'animate-pulse'); lucide.createIcons(); } },
@@ -2538,12 +2632,49 @@
                                 <div class="overflow-hidden flex-1 relative whitespace-nowrap music-title-container"><div id="music-title" class="text-xs font-bold text-neutral-300 uppercase tracking-wider truncate">Ambient Audio Paused</div></div>
                                 <i id="music-visualizer" data-lucide="waves" class="w-4 h-4 ml-3 text-neutral-600 shrink-0 transition-colors"></i>
                             </div>
-                            <div class="flex justify-between items-end w-full">
-                                <div class="flex items-center gap-2.5 sm:gap-3 pointer-events-auto">
-                                    <button onclick="app.resetGameAR()" title="Reset Board" class="glass-panel hover:bg-white/10 text-white w-12 h-12 sm:w-14 sm:h-14 rounded-full flex items-center justify-center border border-neutral-700 bg-neutral-900/80 backdrop-blur-md hover:border-white/30"><i data-lucide="refresh-cw" class="w-5 h-5 sm:w-6 sm:h-6"></i></button>
-                                    <button onclick="app.undoMoveAR()" title="Undo Move" class="glass-panel hover:bg-white/10 text-white w-12 h-12 sm:w-14 sm:h-14 rounded-full flex items-center justify-center border border-neutral-700 bg-neutral-900/80 backdrop-blur-md hover:border-white/30"><i data-lucide="undo-2" class="w-5 h-5 sm:w-6 sm:h-6"></i></button>
+                            <div class="flex justify-between items-end w-full gap-2">
+                                <div class="flex flex-wrap items-center gap-2 sm:gap-2.5 pointer-events-auto">
+                                    <button onclick="app.resetGameAR()" title="Reset Board" class="glass-panel hover:bg-white/10 text-white w-11 h-11 sm:w-12 sm:h-12 rounded-full flex items-center justify-center border border-neutral-700 bg-neutral-900/80 backdrop-blur-md hover:border-white/30"><i data-lucide="refresh-cw" class="w-4 h-4 sm:w-5 sm:h-5"></i></button>
+                                    <button onclick="app.undoMoveAR()" title="Undo Move" class="glass-panel hover:bg-white/10 text-white w-11 h-11 sm:w-12 sm:h-12 rounded-full flex items-center justify-center border border-neutral-700 bg-neutral-900/80 backdrop-blur-md hover:border-white/30"><i data-lucide="undo-2" class="w-4 h-4 sm:w-5 sm:h-5"></i></button>
+                                    <button id="btn-friends-hangout" type="button" onclick="app.friends.open()" class="glass-panel hover:bg-white/10 text-white h-11 sm:h-12 px-3.5 rounded-full flex items-center gap-2 border border-neutral-700 bg-neutral-900/85 backdrop-blur-md hover:border-yellow-500/60 transition-colors text-[11px] font-black uppercase tracking-wider shadow-lg">
+                                        <i data-lucide="users" class="w-4 h-4 text-yellow-400 shrink-0"></i>
+                                        <span>Friends &amp; Hangout</span>
+                                        <span id="hud-friends-online-badge" class="hidden px-1.5 py-0.5 rounded-full bg-emerald-500 text-neutral-950 font-mono text-[10px] font-black leading-none">0</span>
+                                    </button>
+                                    <button id="btn-theme-shop" type="button" onclick="app.themeShop.open()" class="glass-panel hover:bg-white/10 text-white h-11 sm:h-12 px-3.5 rounded-full flex items-center gap-2 border border-neutral-700 bg-neutral-900/85 backdrop-blur-md hover:border-purple-400/70 transition-colors text-[11px] font-black uppercase tracking-wider shadow-lg">
+                                        <i data-lucide="palette" class="w-4 h-4 text-purple-400 shrink-0"></i>
+                                        <span>3D Themes</span>
+                                    </button>
+                                    <button id="btn-facecam-toggle" type="button" onclick="app.facecam.toggle()" class="hidden glass-panel hover:bg-white/10 text-white h-11 sm:h-12 px-3.5 rounded-full flex items-center gap-2 border border-emerald-500/50 bg-emerald-600/20 backdrop-blur-md hover:bg-emerald-600/35 transition-colors text-[11px] font-black uppercase tracking-wider shadow-lg">
+                                        <i data-lucide="video" class="w-4 h-4 text-emerald-400 shrink-0"></i>
+                                        <span id="btn-facecam-label">Facecam</span>
+                                    </button>
                                 </div>
-                                <div id="ar-game-status" class="pointer-events-auto glass-panel px-4 sm:px-6 py-2.5 sm:py-3.5 rounded-full font-black text-xs sm:text-sm uppercase tracking-wider border-l-4 border-l-yellow-500 flex items-center shadow-2xl bg-neutral-900/90 backdrop-blur-md text-white"><span class="w-2 sm:w-2.5 h-2 sm:h-2.5 rounded-full bg-yellow-500 mr-2 sm:mr-3 shadow-[0_0_10px_rgba(234,179,8,0.8)] animate-pulse"></span> White's Turn</div>
+                                <div id="ar-game-status" class="pointer-events-auto glass-panel px-4 sm:px-6 py-2.5 sm:py-3.5 rounded-full font-black text-xs sm:text-sm uppercase tracking-wider border-l-4 border-l-yellow-500 flex items-center shadow-2xl bg-neutral-900/90 backdrop-blur-md text-white shrink-0"><span class="w-2 sm:w-2.5 h-2 sm:h-2.5 rounded-full bg-yellow-500 mr-2 sm:mr-3 shadow-[0_0_10px_rgba(234,179,8,0.8)] animate-pulse"></span> White's Turn</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Compact Corner Facecam Bubbles (~120x120px, Private Hangout / Friend Rooms Only, Opt-in) -->
+                    <div id="facecam-dock" class="hidden fixed left-4 top-1/2 -translate-y-1/2 flex flex-col gap-3 z-40 pointer-events-auto">
+                        <!-- Remote Friend Bubble -->
+                        <div id="facecam-remote-bubble" class="hidden relative w-[120px] h-[120px] rounded-2xl overflow-hidden border-2 border-yellow-500/70 bg-neutral-950/95 shadow-[0_0_24px_rgba(234,179,8,0.22)]">
+                            <video id="facecam-remote-video" autoplay playsinline class="w-full h-full object-cover"></video>
+                            <div id="facecam-remote-placeholder" class="absolute inset-0 flex flex-col items-center justify-center bg-neutral-900/95 text-neutral-400 text-[10px] font-bold text-center px-2">
+                                <i data-lucide="video" class="w-5 h-5 text-yellow-500/70 mb-1"></i>
+                                <span>Waiting for friend...</span>
+                            </div>
+                            <div class="absolute bottom-1 left-1 right-1 px-1.5 py-0.5 rounded-md bg-black/75 backdrop-blur-sm text-[9px] font-black text-yellow-300 uppercase tracking-wider truncate text-center" id="facecam-remote-name">Friend</div>
+                        </div>
+
+                        <!-- Local Self Bubble -->
+                        <div id="facecam-local-bubble" class="hidden relative w-[120px] h-[120px] rounded-2xl overflow-hidden border-2 border-emerald-400/70 bg-neutral-950/95 shadow-[0_0_24px_rgba(16,185,129,0.22)]">
+                            <video id="facecam-local-video" autoplay playsinline muted class="w-full h-full object-cover" style="transform: scaleX(-1);"></video>
+                            <div class="absolute top-1 left-1 px-1.5 py-0.5 rounded-md bg-black/70 text-[8px] font-black uppercase tracking-wider text-emerald-300">You</div>
+                            <div class="absolute bottom-1 left-1 right-1 flex items-center justify-center gap-1">
+                                <button id="btn-facecam-mic" type="button" onclick="app.facecam.toggleMic()" title="Mute Mic" class="w-7 h-7 rounded-lg bg-black/80 hover:bg-neutral-800 text-white border border-neutral-700 flex items-center justify-center"><i data-lucide="mic" class="w-3.5 h-3.5"></i></button>
+                                <button id="btn-facecam-cam" type="button" onclick="app.facecam.toggleCam()" title="Toggle Cam" class="w-7 h-7 rounded-lg bg-black/80 hover:bg-neutral-800 text-white border border-neutral-700 flex items-center justify-center"><i data-lucide="video" class="w-3.5 h-3.5"></i></button>
+                                <button id="btn-facecam-leave" type="button" onclick="app.facecam.stop()" title="Leave Facecam" class="w-7 h-7 rounded-lg bg-red-600/90 hover:bg-red-500 text-white flex items-center justify-center"><i data-lucide="phone-off" class="w-3.5 h-3.5"></i></button>
                             </div>
                         </div>
                     </div>
@@ -2577,6 +2708,8 @@
                 if (aiPanel) aiPanel.classList.remove('hidden');
             }
             if (app.bot && app.bot.syncPresetUI) app.bot.syncPresetUI();
+            if (app.facecam && app.facecam.syncControlsUI) app.facecam.syncControlsUI();
+            if (app.friends && app.friends.syncBadge) app.friends.syncBadge();
         };
 
         app.triggerPromotionShockwaveAR = () => {
@@ -2804,6 +2937,7 @@
             app.stopNewOpponentQueue(true);
             app.clearRematchState();
             app.skipRankReveal();
+            if (app.facecam && app.facecam.active) app.facecam.stop(true);
             app.playBot();
         };
 
@@ -2967,10 +3101,12 @@
                 };
             }
             app.stopClock();
+            if (app.facecam && app.facecam.active) app.facecam.stop(true);
             app.ar.tableFlipAnim = null;
             app.stopNewOpponentQueue(true);
             app.clearRematchState();
             app.skipRankReveal();
+            if (app.facecam && app.facecam.active) app.facecam.stop(true);
             if (typeof app.ar.boardResetCancel === 'function') { app.ar.boardResetCancel(); app.ar.boardResetCancel = null; }
             app.hideGameOverBanner();
             clearHighlightsAR();
@@ -3514,8 +3650,16 @@
             app.resetClock();
 
             app.fetchWorldLocations();
-            app.changeLocation(getEl('location-select').value || 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/greenwich_park_02_1k.hdr');
-            app.updateConditions();
+            const initialThemeId = (state.activeGame && !state.activeGame.isBot && state.activeGame.roomTheme)
+                || state.myProfile?.activeTheme
+                || state.shopData?.activeTheme
+                || 'classic_studio';
+            if (initialThemeId && initialThemeId !== 'classic_studio' && app.themeShop) {
+                app.themeShop.applyTheme3D(initialThemeId, true);
+            } else {
+                app.changeLocation(getEl('location-select').value || 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/greenwich_park_02_1k.hdr');
+                app.updateConditions();
+            }
             requestShadowUpdate();
 
             app.syncArenaControls();
@@ -4679,6 +4823,7 @@
             app.stopNewOpponentQueue(true);
             app.clearRematchState();
             app.skipRankReveal();
+            if (app.facecam && app.facecam.active) app.facecam.stop(true);
             if (typeof app.ar.boardResetCancel === 'function') { app.ar.boardResetCancel(); app.ar.boardResetCancel = null; }
             const wasCompleted = !!(state.activeGame && state.activeGame.resultReported);
             state.activeGame = null; state.savedLocalGame = null; state.lastRankRevealGameId = null; app.bot.cancelSearch(); state.pendingGameId = null;
@@ -5086,10 +5231,933 @@
             if (state.locationConsentOpen) html += templateLocationConsentModal();
             if (state.reportModal) html += templateReportModal();
             if (state.botModalOpen) html += templateBotSelectorModal();
+            if (state.friendsModalOpen) html += templateFriendsModal();
+            if (state.shopModalOpen) html += templateThemeShopModal();
             getEl('modals-container').innerHTML = html;
             if (state.activeChat) { const chatBox = getEl('chat-scroll-box'); if (chatBox) chatBox.scrollTop = chatBox.scrollHeight; }
             if (activeId) { const el = getEl(activeId); if (el) { el.focus(); if (selectionStart !== null && selectionEnd !== null) { try { el.setSelectionRange(selectionStart, selectionEnd); } catch(e) {} } } }
             renderIcons();
+        }
+
+        // ==========================================
+        // 3D HANGOUT THEME SHOP (5 PROCEDURAL ENVIRONMENTS + LIVE PREVIEW + WS SYNC)
+        // ==========================================
+        const HANGOUT_THEMES_3D = {
+            classic_studio: {
+                id: 'classic_studio', name: 'Classic Studio', priceLabel: 'Free', priceCents: 0,
+                tagline: 'Warm broadcast key lighting, alabaster & slate board, brushed brass rim.',
+                accent: '#facc15', swatch: 'from-amber-400 via-stone-700 to-neutral-900',
+                sky: ['#0f1117', '#131620', '#0a0a0d'], stars: false, rain: false, exposure: 1.18,
+                lights: { key: [0xfff0d8, 3.15], fill: [0x9ec5ff, 1.05], rim: [0x4cc9f0, 2.35], ambient: [0xeae6df, 0.26] },
+                mats: {
+                    whiteSquare: { color: 0xefeae0, roughness: 0.35, metalness: 0.04, clearcoat: 0.18 },
+                    darkSquare: { color: 0x262b33, roughness: 0.70, metalness: 0.08, clearcoat: 0.04 },
+                    woodBase: { color: 0xffffff, roughness: 0.52, metalness: 0.04 },
+                    boardTrim: { color: 0xffffff, roughness: 0.55, metalness: 0.04 },
+                    brassAccent: { color: 0xc5a059, roughness: 0.38, metalness: 0.78 },
+                    whitePiece: { color: 0xf1eadb, roughness: 0.25, metalness: 0.15, clearcoat: 0.6 },
+                    whiteCrownDetail: { color: 0xebe2ce, roughness: 0.28, metalness: 0.18, clearcoat: 0.52 },
+                    blackPiece: { color: 0x16181d, roughness: 0.30, metalness: 0.65, clearcoat: 0.5 },
+                    tableTop: { color: 0x14161b, roughness: 0.48, metalness: 0.14 },
+                    tableBorder: { color: 0x241913, roughness: 0.54, metalness: 0.06 }
+                }
+            },
+            midnight_neon_rooftop: {
+                id: 'midnight_neon_rooftop', name: 'Midnight Neon Rooftop', priceLabel: '$4.99', priceCents: 499,
+                tagline: 'Cyberpunk magenta/cyan skyline lights, glossy carbon board, distant city hum.',
+                accent: '#38bdf8', swatch: 'from-fuchsia-500 via-indigo-900 to-cyan-400',
+                sky: ['#09061a', '#1b1140', '#0b2239'], stars: true, rain: false, exposure: 1.22,
+                lights: { key: [0xff66cc, 2.65], fill: [0x60a5fa, 1.35], rim: [0x00f5ff, 3.2], ambient: [0x2a1f4a, 0.34] },
+                mats: {
+                    whiteSquare: { color: 0xcbd5e1, roughness: 0.24, metalness: 0.25, clearcoat: 0.48 },
+                    darkSquare: { color: 0x111827, roughness: 0.38, metalness: 0.42, clearcoat: 0.35 },
+                    woodBase: { color: 0x1e1b4b, roughness: 0.34, metalness: 0.45 },
+                    boardTrim: { color: 0x0f172a, roughness: 0.38, metalness: 0.55 },
+                    brassAccent: { color: 0x22d3ee, roughness: 0.22, metalness: 0.88 },
+                    whitePiece: { color: 0xe2e8f0, roughness: 0.18, metalness: 0.48, clearcoat: 0.72 },
+                    whiteCrownDetail: { color: 0x67e8f9, roughness: 0.20, metalness: 0.62, clearcoat: 0.7 },
+                    blackPiece: { color: 0x090b12, roughness: 0.22, metalness: 0.78, clearcoat: 0.65 },
+                    tableTop: { color: 0x0b1020, roughness: 0.32, metalness: 0.38 },
+                    tableBorder: { color: 0x1e1b4b, roughness: 0.40, metalness: 0.35 }
+                }
+            },
+            cozy_rainy_cabin: {
+                id: 'cozy_rainy_cabin', name: 'Cozy Rainy Cabin', priceLabel: '$4.99', priceCents: 499,
+                tagline: 'Amber fireplace glow, warm cedar & walnut board, soft rain on glass.',
+                accent: '#fb923c', swatch: 'from-orange-400 via-amber-800 to-stone-900',
+                sky: ['#140d09', '#2b1910', '#181312'], stars: false, rain: true, exposure: 1.08,
+                lights: { key: [0xff9e4a, 3.25], fill: [0x7898b8, 0.85], rim: [0xffb86c, 1.9], ambient: [0x3d281c, 0.32] },
+                mats: {
+                    whiteSquare: { color: 0xf3dec1, roughness: 0.46, metalness: 0.02, clearcoat: 0.14 },
+                    darkSquare: { color: 0x5c3620, roughness: 0.58, metalness: 0.04, clearcoat: 0.12 },
+                    woodBase: { color: 0xd9a06c, roughness: 0.52, metalness: 0.04 },
+                    boardTrim: { color: 0x8f5633, roughness: 0.58, metalness: 0.04 },
+                    brassAccent: { color: 0xd99b43, roughness: 0.42, metalness: 0.72 },
+                    whitePiece: { color: 0xf7ebd6, roughness: 0.32, metalness: 0.06, clearcoat: 0.42 },
+                    whiteCrownDetail: { color: 0xe6cda6, roughness: 0.34, metalness: 0.08, clearcoat: 0.38 },
+                    blackPiece: { color: 0x26160f, roughness: 0.34, metalness: 0.22, clearcoat: 0.45 },
+                    tableTop: { color: 0x21150e, roughness: 0.52, metalness: 0.05 },
+                    tableBorder: { color: 0x3b2314, roughness: 0.58, metalness: 0.04 }
+                }
+            },
+            royal_gold_emerald: {
+                id: 'royal_gold_emerald', name: 'Royal Gold & Emerald', priceLabel: '$7.99', priceCents: 799,
+                tagline: 'Tournament emerald marble & champagne gold pieces, grand salon resonance.',
+                accent: '#10b981', swatch: 'from-yellow-400 via-emerald-700 to-emerald-950',
+                sky: ['#041a14', '#082c21', '#06130f'], stars: false, rain: false, exposure: 1.2,
+                lights: { key: [0xffe7a8, 3.3], fill: [0x6ee7b7, 1.15], rim: [0xfacc15, 2.5], ambient: [0x1c3a2f, 0.3] },
+                mats: {
+                    whiteSquare: { color: 0xf7f2e4, roughness: 0.28, metalness: 0.06, clearcoat: 0.32 },
+                    darkSquare: { color: 0x0d5c43, roughness: 0.42, metalness: 0.12, clearcoat: 0.26 },
+                    woodBase: { color: 0x1e3a2f, roughness: 0.42, metalness: 0.16 },
+                    boardTrim: { color: 0x0e241b, roughness: 0.46, metalness: 0.18 },
+                    brassAccent: { color: 0xf5c84c, roughness: 0.24, metalness: 0.92 },
+                    whitePiece: { color: 0xf4d88c, roughness: 0.22, metalness: 0.68, clearcoat: 0.65 },
+                    whiteCrownDetail: { color: 0xffe599, roughness: 0.20, metalness: 0.78, clearcoat: 0.68 },
+                    blackPiece: { color: 0x091c16, roughness: 0.24, metalness: 0.55, clearcoat: 0.62 },
+                    tableTop: { color: 0x081913, roughness: 0.44, metalness: 0.16 },
+                    tableBorder: { color: 0x2b210e, roughness: 0.46, metalness: 0.28 }
+                }
+            },
+            obsidian_void: {
+                id: 'obsidian_void', name: 'Obsidian Void', priceLabel: '$9.99', priceCents: 999,
+                tagline: 'Pitch-black monolithic obsidian board, violet rim light, ethereal synth drone.',
+                accent: '#a855f7', swatch: 'from-purple-500 via-neutral-900 to-black',
+                sky: ['#030208', '#110622', '#020205'], stars: true, rain: false, exposure: 1.24,
+                lights: { key: [0xe9d5ff, 2.95], fill: [0x7c3aed, 1.35], rim: [0xc084fc, 3.45], ambient: [0x1c1030, 0.26] },
+                mats: {
+                    whiteSquare: { color: 0x3b364a, roughness: 0.32, metalness: 0.35, clearcoat: 0.42 },
+                    darkSquare: { color: 0x07060b, roughness: 0.22, metalness: 0.58, clearcoat: 0.68 },
+                    woodBase: { color: 0x09070f, roughness: 0.28, metalness: 0.62 },
+                    boardTrim: { color: 0x050409, roughness: 0.30, metalness: 0.68 },
+                    brassAccent: { color: 0xa855f7, roughness: 0.20, metalness: 0.90 },
+                    whitePiece: { color: 0xf3e8ff, roughness: 0.16, metalness: 0.42, clearcoat: 0.80 },
+                    whiteCrownDetail: { color: 0xd8b4fe, roughness: 0.18, metalness: 0.64, clearcoat: 0.78 },
+                    blackPiece: { color: 0x050508, roughness: 0.16, metalness: 0.85, clearcoat: 0.82 },
+                    tableTop: { color: 0x050409, roughness: 0.26, metalness: 0.55 },
+                    tableBorder: { color: 0x160a29, roughness: 0.36, metalness: 0.48 }
+                }
+            }
+        };
+
+        function createThemeSkyTexture(skyColors, withStars = false) {
+            const canvas = document.createElement('canvas');
+            canvas.width = 512; canvas.height = 256;
+            const ctx = canvas.getContext('2d');
+            const grad = ctx.createLinearGradient(0, 0, 0, canvas.height);
+            grad.addColorStop(0, skyColors[0]);
+            grad.addColorStop(0.55, skyColors[1]);
+            grad.addColorStop(1, skyColors[2]);
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            if (withStars) {
+                for (let i = 0; i < 160; i++) {
+                    const x = Math.random() * canvas.width;
+                    const y = Math.random() * canvas.height * 0.72;
+                    const r = 0.5 + Math.random() * 1.4;
+                    ctx.fillStyle = `rgba(255,255,255,${0.25 + Math.random() * 0.75})`;
+                    ctx.beginPath();
+                    ctx.arc(x, y, r, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            }
+            const tex = new THREE.CanvasTexture(canvas);
+            tex.colorSpace = THREE.SRGBColorSpace;
+            tex.mapping = THREE.EquirectangularReflectionMapping;
+            return tex;
+        }
+
+        app.themeShop = {
+            skyCache: {},
+
+            fetch: async function() {
+                try {
+                    const res = await apiFetch('/shop/themes');
+                    if (res.ok) {
+                        const data = await res.json();
+                        state.shopData = data;
+                        if (state.myProfile) {
+                            state.myProfile.activeTheme = data.activeTheme;
+                            state.myProfile.unlockedThemes = data.unlockedThemes;
+                        }
+                        if (state.shopModalOpen) renderModals();
+                    }
+                } catch (e) {}
+            },
+
+            open: async function() {
+                state.shopModalOpen = true;
+                state.previewThemeId = null;
+                renderModals();
+                await this.fetch();
+                renderModals();
+            },
+
+            close: function() {
+                const wasPreviewing = Boolean(state.previewThemeId);
+                state.shopModalOpen = false;
+                state.previewThemeId = null;
+                renderModals();
+                if (wasPreviewing) {
+                    const equipped = (state.activeGame && !state.activeGame.isBot && state.activeGame.roomTheme)
+                        || state.shopData?.activeTheme
+                        || state.myProfile?.activeTheme
+                        || 'classic_studio';
+                    this.applyTheme3D(equipped, true);
+                }
+            },
+
+            applyTheme3D: function(themeId, isSyncedOrEquipped = false) {
+                const cfg = HANGOUT_THEMES_3D[themeId] || HANGOUT_THEMES_3D.classic_studio;
+                if (!app.ar.scene || !app.ar.sharedMats || !app.ar.lights) return;
+
+                // 1. Update board, frame, tabletop, and piece PBR materials
+                Object.entries(cfg.mats).forEach(([matKey, props]) => {
+                    const mat = app.ar.sharedMats[matKey];
+                    if (!mat) return;
+                    if (props.color !== undefined && mat.color) mat.color.setHex(props.color);
+                    if (props.roughness !== undefined) mat.roughness = props.roughness;
+                    if (props.metalness !== undefined) mat.metalness = props.metalness;
+                    if (props.clearcoat !== undefined && mat.clearcoat !== undefined) mat.clearcoat = props.clearcoat;
+                    mat.userData.origRoughness = mat.roughness;
+                    if (mat.clearcoat !== undefined) mat.userData.origClearcoat = mat.clearcoat;
+                    if (mat.color) mat.userData.origColor = mat.color.clone();
+                    mat.needsUpdate = true;
+                });
+
+                // 2. Update 3-point studio lighting + exposure
+                const L = app.ar.lights;
+                L.key.color.setHex(cfg.lights.key[0]); L.key.intensity = cfg.lights.key[1];
+                L.fill.color.setHex(cfg.lights.fill[0]); L.fill.intensity = cfg.lights.fill[1];
+                L.rim.color.setHex(cfg.lights.rim[0]); L.rim.intensity = cfg.lights.rim[1];
+                L.ambient.color.setHex(cfg.lights.ambient[0]); L.ambient.intensity = cfg.lights.ambient[1];
+                if (app.ar.renderer) app.ar.renderer.toneMappingExposure = cfg.exposure || 1.18;
+
+                // 3. Procedural Sky Dome background (cached cleanly)
+                if (!this.skyCache[cfg.id]) {
+                    this.skyCache[cfg.id] = createThemeSkyTexture(cfg.sky, cfg.stars);
+                }
+                if (app.ar.currentSceneUrl !== 'webcam') {
+                    app.ar.scene.background = this.skyCache[cfg.id];
+                    app.ar.scene.environment = app.ar.studioEnvironment;
+                }
+
+                // 4. Rain droplets for Cozy Rainy Cabin
+                const rootEl = getEl('arena-root');
+                const drops = getEl('rain-overlay');
+                if (cfg.rain) {
+                    if (!app.ar.rainSystem) setupRainAR();
+                    if (app.ar.rainSystem) app.ar.rainSystem.visible = true;
+                    if (rootEl) rootEl.classList.add('is-raining');
+                    if (drops) { drops.style.opacity = '0.85'; }
+                } else {
+                    if (app.ar.rainSystem) app.ar.rainSystem.visible = false;
+                    if (rootEl) rootEl.classList.remove('is-raining');
+                    if (drops) { drops.style.opacity = '0'; }
+                }
+
+                // 5. Update procedural Web Audio ambient room tone
+                if (app.audio && app.audio.isAmbientPlaying) {
+                    app.audio.playThemeAmbient(cfg.id);
+                }
+
+                requestShadowUpdate();
+                if (!isSyncedOrEquipped) {
+                    state.previewThemeId = cfg.id;
+                }
+            },
+
+            previewLive: function(themeId) {
+                const cfg = HANGOUT_THEMES_3D[themeId];
+                if (!cfg) return;
+                this.applyTheme3D(themeId, false);
+                renderModals();
+                app.showToast(`Live Preview: ${cfg.name}`, false);
+            },
+
+            equip: async function(themeId) {
+                try {
+                    const res = await apiFetch('/shop/equip', {
+                        method: 'POST',
+                        body: JSON.stringify({ themeId })
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) {
+                        app.showToast(data.detail || 'Could not equip theme.', true);
+                        return;
+                    }
+                    state.previewThemeId = null;
+                    state.shopData.activeTheme = data.activeTheme;
+                    state.shopData.unlockedThemes = data.unlockedThemes || state.shopData.unlockedThemes;
+                    if (state.myProfile) {
+                        state.myProfile.activeTheme = data.activeTheme;
+                        state.myProfile.unlockedThemes = state.shopData.unlockedThemes;
+                    }
+                    this.applyTheme3D(data.activeTheme, true);
+                    await this.fetch();
+                    renderModals();
+                    const cfg = HANGOUT_THEMES_3D[data.activeTheme];
+                    app.showToast(`Equipped ${cfg ? cfg.name : data.activeTheme}!`, false);
+                } catch (e) {
+                    app.showToast('Network error equipping theme.', true);
+                }
+            },
+
+            checkout: async function(themeId) {
+                try {
+                    const res = await apiFetch('/shop/checkout', {
+                        method: 'POST',
+                        body: JSON.stringify({ themeId })
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) {
+                        app.showToast(data.detail || 'Checkout unavailable right now. Try Preview Live!', true);
+                        return;
+                    }
+                    if (data.mode === 'stripe' && data.url) {
+                        window.location.href = data.url;
+                        return;
+                    }
+                    // Free or free-beta unlocked immediately
+                    state.previewThemeId = null;
+                    this.applyTheme3D(themeId, true);
+                    await this.fetch();
+                    renderModals();
+                    const cfg = HANGOUT_THEMES_3D[themeId];
+                    app.showToast(`Unlocked & equipped ${cfg ? cfg.name : themeId}!`, false);
+                } catch (e) {
+                    app.showToast('Could not start checkout.', true);
+                }
+            },
+
+            handleUnlockedEvent: async function(msg) {
+                await this.fetch();
+                if (msg.themeId) {
+                    this.applyTheme3D(msg.themeId, true);
+                    const cfg = HANGOUT_THEMES_3D[msg.themeId];
+                    app.showToast(`Theme unlocked: ${cfg ? cfg.name : msg.themeId}!`, false);
+                }
+            }
+        };
+
+        // ==========================================
+        // FRIENDS & ONE-CLICK HANGOUT LINK SYSTEM
+        // ==========================================
+        app.friends = {
+            fetch: async function() {
+                if (!state.user) return;
+                try {
+                    const res = await apiFetch('/friends');
+                    if (res.ok) {
+                        state.friendsData = await res.json();
+                        this.syncBadge();
+                        if (app.facecam) app.facecam.syncControlsUI();
+                        if (state.friendsModalOpen) renderModals();
+                    }
+                } catch (e) {}
+            },
+
+            syncBadge: function() {
+                const badge = getEl('hud-friends-online-badge');
+                if (!badge) return;
+                const onlineCount = (state.friendsData.friends || []).filter(f => f.isOnline).length;
+                const reqCount = (state.friendsData.incomingRequests || []).length;
+                const total = onlineCount + reqCount;
+                badge.textContent = String(total);
+                badge.classList.toggle('hidden', total === 0);
+            },
+
+            open: async function() {
+                state.friendsModalOpen = true;
+                renderModals();
+                await this.fetch();
+                renderModals();
+            },
+
+            close: function() {
+                state.friendsModalOpen = false;
+                renderModals();
+            },
+
+            copyFriendCode: async function() {
+                const code = state.friendsData.friendCode || state.myProfile?.friendCode || '';
+                if (!code) return;
+                try {
+                    if (navigator.clipboard && navigator.clipboard.writeText) {
+                        await navigator.clipboard.writeText(code);
+                    }
+                } catch (e) {}
+                app.showToast(`Friend Code copied: ${code}`, false);
+            },
+
+            sendRequest: async function() {
+                const input = getEl('input-friend-code');
+                const code = input ? input.value.trim() : '';
+                if (!code) return app.showToast('Enter a Friend Code (e.g., CC-A1B2C3).', true);
+                try {
+                    const res = await apiFetch('/friends/request', {
+                        method: 'POST',
+                        body: JSON.stringify({ friendCode: code })
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) return app.showToast(data.detail || 'Could not send friend request.', true);
+                    if (input) input.value = '';
+                    await this.fetch();
+                    app.showToast(
+                        data.status === 'accepted'
+                            ? `You are now friends with ${data.friend?.name || 'player'}!`
+                            : `Friend request sent to ${data.friend?.name || code}!`,
+                        false
+                    );
+                } catch (e) {
+                    app.showToast('Network error sending friend request.', true);
+                }
+            },
+
+            respond: async function(friendshipId, action) {
+                try {
+                    const res = await apiFetch(`/friends/${encodeURIComponent(friendshipId)}/respond`, {
+                        method: 'POST',
+                        body: JSON.stringify({ action })
+                    });
+                    if (!res.ok) return app.showToast('Could not update friend request.', true);
+                    await this.fetch();
+                    app.showToast(action === 'accept' ? 'Friend request accepted!' : 'Friend request updated.', false);
+                } catch (e) {
+                    app.showToast('Network error.', true);
+                }
+            },
+
+            remove: async function(friendId) {
+                try {
+                    await apiFetch(`/friends/${encodeURIComponent(friendId)}`, { method: 'DELETE' });
+                    await this.fetch();
+                    app.showToast('Friend removed.', false);
+                } catch (e) {}
+            },
+
+            inviteToTable: async function(friendId) {
+                try {
+                    const res = await apiFetch('/hangout/create', {
+                        method: 'POST',
+                        body: JSON.stringify({ friendId })
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) return app.showToast(data.detail || 'Could not invite friend to table.', true);
+                    state.friendsModalOpen = false;
+                    renderModals();
+                    if (data.message) {
+                        const idx = state.messages.findIndex(m => m.id === data.message.id);
+                        if (idx >= 0) state.messages[idx] = data.message;
+                        else state.messages.unshift(data.message);
+                    }
+                    if (state.mainSubView === 'arena' && app.ar.boardGroup && app.ar.game) {
+                        await app.startInstantMatchAR(data.messageId, 'w', data.message);
+                    } else {
+                        app.enterArena(data.messageId, 'w');
+                    }
+                    if (state.activeGame) {
+                        state.activeGame.isHangout = true;
+                        state.activeGame.hangoutCode = data.hangoutCode || null;
+                        state.activeGame.roomTheme = data.roomTheme || 'classic_studio';
+                    }
+                    if (data.roomTheme) app.themeShop.applyTheme3D(data.roomTheme, true);
+                    app.facecam.syncControlsUI();
+                    app.showToast('Private Hangout Table ready! Your friend joined.', false);
+                } catch (e) {
+                    app.showToast('Network error creating hangout table.', true);
+                }
+            },
+
+            copyHangoutLink: async function() {
+                try {
+                    const res = await apiFetch('/hangout/create', {
+                        method: 'POST',
+                        body: JSON.stringify({})
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) return app.showToast(data.detail || 'Could not create Hangout Link.', true);
+                    state.hangoutLinkInfo = { code: data.code, url: data.url };
+                    try {
+                        if (navigator.clipboard && navigator.clipboard.writeText) {
+                            await navigator.clipboard.writeText(data.url);
+                        }
+                    } catch (e) {}
+                    renderModals();
+                    app.showToast(`Hangout Link copied! Code: ${data.code}`, false);
+                } catch (e) {
+                    app.showToast('Network error generating Hangout Link.', true);
+                }
+            },
+
+            joinHangoutCode: async function(explicitCode = null) {
+                const input = getEl('input-hangout-join-code');
+                let raw = explicitCode || (input ? input.value.trim() : '');
+                if (!raw) return app.showToast('Paste a Hangout code or link to join.', true);
+                // Extract ?hangout=CODE if full URL was pasted
+                const match = raw.match(/[?&]hangout=([A-Za-z0-9_-]+)/i);
+                const code = (match ? match[1] : raw).trim().toUpperCase();
+                try {
+                    const res = await apiFetch(`/hangout/join/${encodeURIComponent(code)}`, { method: 'POST' });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) return app.showToast(data.detail || 'Hangout room not found or expired.', true);
+                    if (data.status === 'waiting') {
+                        app.showToast(data.message || 'Share this link with a friend to start!', false);
+                        return;
+                    }
+                    state.friendsModalOpen = false;
+                    renderModals();
+                    if (data.message) {
+                        const idx = state.messages.findIndex(m => m.id === data.message.id);
+                        if (idx >= 0) state.messages[idx] = data.message;
+                        else state.messages.unshift(data.message);
+                    }
+                    if (state.mainSubView === 'arena' && app.ar.boardGroup && app.ar.game) {
+                        await app.startInstantMatchAR(data.messageId, data.color || 'b', data.message);
+                    } else {
+                        app.enterArena(data.messageId, data.color || 'b');
+                    }
+                    if (state.activeGame) {
+                        state.activeGame.isHangout = true;
+                        state.activeGame.hangoutCode = data.hangoutCode || code;
+                        state.activeGame.roomTheme = data.roomTheme || 'classic_studio';
+                    }
+                    if (data.roomTheme) app.themeShop.applyTheme3D(data.roomTheme, true);
+                    app.facecam.syncControlsUI();
+                    app.showToast('Dropped straight into Private 3D Hangout!', false);
+                } catch (e) {
+                    app.showToast('Network error joining Hangout.', true);
+                }
+            },
+
+            consumePendingHangoutLink: async function() {
+                const code = state.pendingHangoutCode;
+                if (!code) return;
+                state.pendingHangoutCode = null;
+                try {
+                    const url = new URL(window.location.href);
+                    url.searchParams.delete('hangout');
+                    window.history.replaceState({}, '', url.toString());
+                } catch (e) {}
+                setTimeout(() => this.joinHangoutCode(code), 450);
+            }
+        };
+
+        // ==========================================
+        // COMPACT CORNER FACECAM BUBBLES (P2P WebRTC, Friend/Hangout Rooms Only)
+        // ==========================================
+        app.facecam = {
+            active: false,
+            micMuted: false,
+            camOff: false,
+            localStream: null,
+            pc: null,
+            pendingIce: [],
+
+            isAllowedInCurrentRoom: function() {
+                if (!state.activeGame || state.activeGame.isBot) return false;
+                if (state.activeGame.isHangout) return true;
+                const oppId = state.activeGame.opponent?.id;
+                if (!oppId) return false;
+                return (state.friendsData.friends || []).some(f => f.id === oppId);
+            },
+
+            syncControlsUI: function() {
+                const btn = getEl('btn-facecam-toggle');
+                const label = getEl('btn-facecam-label');
+                const dock = getEl('facecam-dock');
+                const localBubble = getEl('facecam-local-bubble');
+                const remoteBubble = getEl('facecam-remote-bubble');
+                const remoteName = getEl('facecam-remote-name');
+                const allowed = this.isAllowedInCurrentRoom();
+
+                if (btn) {
+                    btn.classList.toggle('hidden', !allowed);
+                    btn.classList.toggle('bg-emerald-500/35', this.active);
+                    btn.classList.toggle('border-emerald-400', this.active);
+                }
+                if (label) label.textContent = this.active ? 'Facecam ON' : 'Facecam';
+                if (dock) dock.classList.toggle('hidden', !allowed || !this.active);
+                if (localBubble) localBubble.classList.toggle('hidden', !this.active);
+                if (remoteBubble) remoteBubble.classList.toggle('hidden', !this.active);
+                if (remoteName && state.activeGame?.opponent?.name) {
+                    remoteName.textContent = state.activeGame.opponent.name;
+                }
+
+                const micBtn = getEl('btn-facecam-mic');
+                const camBtn = getEl('btn-facecam-cam');
+                if (micBtn) {
+                    micBtn.innerHTML = `<i data-lucide="${this.micMuted ? 'mic-off' : 'mic'}" class="w-3.5 h-3.5 ${this.micMuted ? 'text-red-400' : 'text-white'}"></i>`;
+                }
+                if (camBtn) {
+                    camBtn.innerHTML = `<i data-lucide="${this.camOff ? 'video-off' : 'video'}" class="w-3.5 h-3.5 ${this.camOff ? 'text-red-400' : 'text-white'}"></i>`;
+                }
+                renderIcons();
+            },
+
+            sendSignal: function(payload) {
+                if (!ws || ws.readyState !== WebSocket.OPEN || !state.activeGame) return;
+                ws.send(JSON.stringify({ ...payload, gameId: state.activeGame.id }));
+            },
+
+            createPeerConnection: function() {
+                if (this.pc) {
+                    try { this.pc.close(); } catch (e) {}
+                }
+                const pc = new RTCPeerConnection({
+                    iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+                });
+                this.pc = pc;
+                this.pendingIce = [];
+
+                if (this.localStream) {
+                    this.localStream.getTracks().forEach(track => pc.addTrack(track, this.localStream));
+                }
+
+                pc.onicecandidate = (ev) => {
+                    if (ev.candidate) {
+                        this.sendSignal({ type: 'rtc_ice', candidate: ev.candidate });
+                    }
+                };
+
+                pc.ontrack = (ev) => {
+                    const remoteVid = getEl('facecam-remote-video');
+                    const placeholder = getEl('facecam-remote-placeholder');
+                    if (remoteVid && ev.streams && ev.streams[0]) {
+                        remoteVid.srcObject = ev.streams[0];
+                        remoteVid.play().catch(() => {});
+                        if (placeholder) placeholder.classList.add('hidden');
+                    }
+                };
+
+                pc.onconnectionstatechange = () => {
+                    if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+                        const placeholder = getEl('facecam-remote-placeholder');
+                        if (placeholder) placeholder.classList.remove('hidden');
+                    }
+                };
+
+                return pc;
+            },
+
+            toggle: async function() {
+                if (this.active) this.stop();
+                else await this.start(true);
+            },
+
+            start: async function(initiateOffer = true) {
+                if (!this.isAllowedInCurrentRoom()) {
+                    app.showToast('Facecam Bubbles are only available in Private Hangout / Friend rooms.', true);
+                    return false;
+                }
+                if (this.active) return true;
+                if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+                    app.showToast('Camera/Mic access is unavailable in this browser.', true);
+                    return false;
+                }
+                try {
+                    this.localStream = await navigator.mediaDevices.getUserMedia({
+                        video: { facingMode: 'user', width: { ideal: 240 }, height: { ideal: 240 } },
+                        audio: true
+                    });
+                } catch (err) {
+                    // Fallback to video-only if mic is missing/denied
+                    try {
+                        this.localStream = await navigator.mediaDevices.getUserMedia({
+                            video: { facingMode: 'user', width: { ideal: 240 }, height: { ideal: 240 } },
+                            audio: false
+                        });
+                    } catch (err2) {
+                        app.showToast('Camera permission denied or no webcam found for Facecam.', true);
+                        return false;
+                    }
+                }
+
+                this.active = true;
+                this.micMuted = false;
+                this.camOff = false;
+                const localVid = getEl('facecam-local-video');
+                if (localVid) {
+                    localVid.srcObject = this.localStream;
+                    localVid.play().catch(() => {});
+                }
+                const placeholder = getEl('facecam-remote-placeholder');
+                if (placeholder) placeholder.classList.remove('hidden');
+                this.syncControlsUI();
+
+                if (initiateOffer) {
+                    try {
+                        const pc = this.createPeerConnection();
+                        const offer = await pc.createOffer();
+                        await pc.setLocalDescription(offer);
+                        this.sendSignal({ type: 'rtc_offer', sdp: pc.localDescription });
+                    } catch (e) {
+                        console.warn('WebRTC offer error:', e);
+                    }
+                }
+                return true;
+            },
+
+            toggleMic: function() {
+                if (!this.localStream) return;
+                this.micMuted = !this.micMuted;
+                this.localStream.getAudioTracks().forEach(t => { t.enabled = !this.micMuted; });
+                this.syncControlsUI();
+            },
+
+            toggleCam: function() {
+                if (!this.localStream) return;
+                this.camOff = !this.camOff;
+                this.localStream.getVideoTracks().forEach(t => { t.enabled = !this.camOff; });
+                this.syncControlsUI();
+            },
+
+            stop: function(silent = false) {
+                const wasActive = this.active;
+                this.active = false;
+                this.micMuted = false;
+                this.camOff = false;
+                this.pendingIce = [];
+                if (wasActive && !silent) {
+                    this.sendSignal({ type: 'rtc_leave' });
+                }
+                if (this.pc) {
+                    try { this.pc.close(); } catch (e) {}
+                    this.pc = null;
+                }
+                if (this.localStream) {
+                    this.localStream.getTracks().forEach(t => { try { t.stop(); } catch (e) {} });
+                    this.localStream = null;
+                }
+                const localVid = getEl('facecam-local-video');
+                const remoteVid = getEl('facecam-remote-video');
+                const placeholder = getEl('facecam-remote-placeholder');
+                if (localVid) localVid.srcObject = null;
+                if (remoteVid) remoteVid.srcObject = null;
+                if (placeholder) placeholder.classList.remove('hidden');
+                this.syncControlsUI();
+            },
+
+            handleSignal: async function(msg) {
+                if (!state.activeGame || state.activeGame.id !== msg.gameId || !this.isAllowedInCurrentRoom()) return;
+
+                if (msg.type === 'rtc_leave') {
+                    const remoteVid = getEl('facecam-remote-video');
+                    const placeholder = getEl('facecam-remote-placeholder');
+                    if (remoteVid) remoteVid.srcObject = null;
+                    if (placeholder) placeholder.classList.remove('hidden');
+                    if (this.pc) { try { this.pc.close(); } catch (e) {} this.pc = null; }
+                    return;
+                }
+
+                if (msg.type === 'rtc_offer' && msg.sdp) {
+                    if (!this.active) {
+                        app.showToast(`${state.activeGame.opponent?.name || 'Friend'} turned on Facecam! Tap Facecam to join.`, false);
+                        return;
+                    }
+                    try {
+                        const pc = this.createPeerConnection();
+                        await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+                        for (const c of this.pendingIce) {
+                            await pc.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
+                        }
+                        this.pendingIce = [];
+                        const answer = await pc.createAnswer();
+                        await pc.setLocalDescription(answer);
+                        this.sendSignal({ type: 'rtc_answer', sdp: pc.localDescription });
+                    } catch (e) {
+                        console.warn('WebRTC answer error:', e);
+                    }
+                } else if (msg.type === 'rtc_answer' && msg.sdp && this.pc) {
+                    try {
+                        await this.pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+                        for (const c of this.pendingIce) {
+                            await this.pc.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
+                        }
+                        this.pendingIce = [];
+                    } catch (e) {}
+                } else if (msg.type === 'rtc_ice' && msg.candidate) {
+                    if (this.pc && this.pc.remoteDescription) {
+                        await this.pc.addIceCandidate(new RTCIceCandidate(msg.candidate)).catch(() => {});
+                    } else {
+                        this.pendingIce.push(msg.candidate);
+                    }
+                }
+            }
+        };
+
+        function templateFriendsModal() {
+            const fd = state.friendsData || { friendCode: '', friends: [], incomingRequests: [], outgoingRequests: [] };
+            const myCode = fd.friendCode || state.myProfile?.friendCode || 'CC-......';
+            const friends = fd.friends || [];
+            const incoming = fd.incomingRequests || [];
+            const linkInfo = state.hangoutLinkInfo;
+
+            const incomingHtml = incoming.length === 0 ? '' : `
+                <div class="mb-4">
+                    <h4 class="text-[11px] font-black uppercase tracking-wider text-yellow-400 mb-2">Incoming Requests (${incoming.length})</h4>
+                    <div class="space-y-2">
+                        ${incoming.map(r => `
+                            <div class="bg-neutral-950 border border-yellow-500/40 rounded-xl p-2.5 flex items-center justify-between gap-2">
+                                <div class="flex items-center gap-2.5 min-w-0">
+                                    <img src="${app.escapeAttr(r.avatar)}" alt="" class="w-8 h-8 rounded-full border border-neutral-700 object-cover shrink-0">
+                                    <div class="min-w-0">
+                                        <div class="text-xs font-black text-white truncate">${app.clean(r.name)}</div>
+                                        <div class="text-[10px] font-mono text-neutral-400">${r.elo} ELO</div>
+                                    </div>
+                                </div>
+                                <div class="flex gap-1.5 shrink-0">
+                                    <button type="button" onclick="app.friends.respond(${r.friendshipId}, 'accept')" class="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-neutral-950 font-black text-[10px] uppercase">Accept</button>
+                                    <button type="button" onclick="app.friends.respond(${r.friendshipId}, 'decline')" class="px-2.5 py-1.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-neutral-300 font-bold text-[10px] uppercase">Decline</button>
+                                </div>
+                            </div>
+                        `).join('')}
+                    </div>
+                </div>
+            `;
+
+            const friendsListHtml = friends.length === 0
+                ? `<div class="py-8 text-center text-xs font-bold text-neutral-500 bg-neutral-950/70 rounded-2xl border border-neutral-800">No friends added yet. Share your Friend Code or paste a friend's code above!</div>`
+                : `<div class="space-y-2 max-h-[30vh] overflow-y-auto pr-1">${friends.map(f => `
+                    <div class="bg-neutral-950 border border-neutral-800 rounded-xl p-3 flex items-center justify-between gap-2.5">
+                        <div class="flex items-center gap-2.5 min-w-0">
+                            <div class="relative shrink-0">
+                                <img src="${app.escapeAttr(f.avatar)}" alt="" class="w-10 h-10 rounded-full border border-neutral-700 object-cover">
+                                <span title="${f.isOnline ? 'Online' : 'Offline'}" class="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-neutral-950 ${f.isOnline ? 'bg-emerald-400' : 'bg-neutral-600'}"></span>
+                            </div>
+                            <div class="min-w-0">
+                                <div class="text-sm font-black text-white truncate">${app.clean(f.name)}</div>
+                                <div class="text-[10px] font-mono text-neutral-400">${f.elo} ELO • <span class="${f.isOnline ? 'text-emerald-400' : 'text-neutral-500'}">${f.isOnline ? 'Online' : 'Offline'}</span></div>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-1.5 shrink-0">
+                            <button type="button" onclick="app.friends.inviteToTable('${app.escapeAttr(f.id)}')" class="px-3 py-2 rounded-xl bg-yellow-500 hover:bg-yellow-400 text-neutral-950 font-black text-[11px] uppercase tracking-wider flex items-center gap-1.5">
+                                <i data-lucide="swords" class="w-3.5 h-3.5"></i> Invite to Table
+                            </button>
+                            <button type="button" onclick="app.friends.remove('${app.escapeAttr(f.id)}')" title="Remove friend" class="p-2 rounded-xl bg-neutral-900 hover:bg-red-600/80 text-neutral-400 hover:text-white border border-neutral-800">
+                                <i data-lucide="user-minus" class="w-3.5 h-3.5"></i>
+                            </button>
+                        </div>
+                    </div>
+                `).join('')}</div>`;
+
+            return `
+                <div id="friends-hangout-modal" class="fixed inset-0 z-[85] flex items-center justify-center p-3 sm:p-5 bg-neutral-950/90 backdrop-blur-md pointer-events-auto" role="dialog" aria-modal="true" aria-labelledby="friends-modal-title">
+                    <div class="bg-neutral-900 border border-neutral-700 rounded-3xl w-full max-w-xl p-5 sm:p-6 shadow-2xl flex flex-col max-h-[90vh] overflow-y-auto">
+                        <div class="flex items-center justify-between gap-3 mb-4">
+                            <h2 id="friends-modal-title" class="text-xl font-black text-white uppercase tracking-tight flex items-center gap-2">
+                                <i data-lucide="users" class="w-5 h-5 text-yellow-400"></i> Friends &amp; Hangout
+                            </h2>
+                            <button type="button" onclick="app.friends.close()" aria-label="Close Friends Modal" class="w-9 h-9 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-neutral-300 hover:text-white flex items-center justify-center border border-neutral-700"><i data-lucide="x" class="w-5 h-5"></i></button>
+                        </div>
+
+                        <!-- One-Click Private Hangout Link -->
+                        <div class="bg-gradient-to-br from-yellow-500/15 via-neutral-950 to-neutral-950 border border-yellow-500/40 rounded-2xl p-4 mb-4">
+                            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                <div>
+                                    <div class="text-xs font-black uppercase tracking-wider text-yellow-400">Private 3D Hangout Table</div>
+                                    <p class="text-[11px] text-neutral-300 mt-0.5">Drop a friend straight into a private room with Facecam Bubbles &amp; your equipped 3D Theme.</p>
+                                </div>
+                                <button id="btn-copy-hangout-link" type="button" onclick="app.friends.copyHangoutLink()" class="px-4 py-2.5 rounded-xl bg-yellow-500 hover:bg-yellow-400 text-neutral-950 font-black text-xs uppercase tracking-wider shrink-0 flex items-center justify-center gap-1.5 shadow-lg">
+                                    <i data-lucide="link" class="w-4 h-4"></i> Copy Hangout Link
+                                </button>
+                            </div>
+                            ${linkInfo ? `
+                                <div id="hangout-link-output" class="mt-3 p-2.5 rounded-xl bg-neutral-950 border border-yellow-500/30 flex items-center justify-between gap-2 text-[11px] font-mono text-yellow-300">
+                                    <span class="truncate">${app.clean(linkInfo.url)}</span>
+                                    <span class="px-2 py-0.5 rounded bg-yellow-500/20 text-yellow-300 font-black shrink-0">${app.clean(linkInfo.code)}</span>
+                                </div>
+                            ` : ''}
+                            <div class="mt-3 flex gap-2">
+                                <input id="input-hangout-join-code" type="text" placeholder="Have a Hangout link or code? Paste here..." class="flex-1 bg-neutral-950 border border-neutral-700 rounded-xl px-3 py-2 text-xs font-bold text-white outline-none focus:border-yellow-500">
+                                <button type="button" onclick="app.friends.joinHangoutCode()" class="px-3.5 py-2 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-white border border-neutral-600 font-black text-xs uppercase shrink-0">Join Room</button>
+                            </div>
+                        </div>
+
+                        <!-- Your Friend Code + Add Friend -->
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
+                            <div class="bg-neutral-950 border border-neutral-800 rounded-2xl p-3.5 flex items-center justify-between gap-2">
+                                <div>
+                                    <div class="text-[10px] font-black uppercase tracking-wider text-neutral-500">Your Friend Code</div>
+                                    <div id="my-friend-code-display" class="text-base font-mono font-black text-white tracking-wider">${app.clean(myCode)}</div>
+                                </div>
+                                <button type="button" onclick="app.friends.copyFriendCode()" class="px-3 py-2 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-yellow-400 font-black text-[10px] uppercase border border-neutral-700">Copy</button>
+                            </div>
+                            <div class="bg-neutral-950 border border-neutral-800 rounded-2xl p-3.5">
+                                <div class="text-[10px] font-black uppercase tracking-wider text-neutral-500 mb-1.5">Add Friend by Code</div>
+                                <div class="flex gap-1.5">
+                                    <input id="input-friend-code" type="text" placeholder="CC-XXXXXX" class="flex-1 min-w-0 bg-neutral-900 border border-neutral-700 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold text-white uppercase outline-none focus:border-yellow-500">
+                                    <button type="button" onclick="app.friends.sendRequest()" class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-black text-[10px] uppercase shrink-0">Add</button>
+                                </div>
+                            </div>
+                        </div>
+
+                        ${incomingHtml}
+
+                        <div>
+                            <h4 class="text-[11px] font-black uppercase tracking-wider text-neutral-400 mb-2">Friends (${friends.length})</h4>
+                            ${friendsListHtml}
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        function templateThemeShopModal() {
+            const sd = state.shopData || { themes: [], unlockedThemes: ['classic_studio'], activeTheme: 'classic_studio' };
+            const unlockedSet = new Set(sd.unlockedThemes || ['classic_studio']);
+            const activeId = sd.activeTheme || 'classic_studio';
+            const previewId = state.previewThemeId;
+            const list = Object.values(HANGOUT_THEMES_3D);
+
+            const cardsHtml = list.map(t => {
+                const isUnlocked = unlockedSet.has(t.id) || t.priceCents === 0;
+                const isActive = activeId === t.id;
+                const isPreviewing = previewId === t.id;
+                return `
+                    <div class="bg-neutral-950/90 border ${isPreviewing ? 'border-purple-400 shadow-[0_0_20px_rgba(168,85,247,0.3)]' : (isActive ? 'border-yellow-500' : 'border-neutral-800')} rounded-2xl p-3.5 transition-all">
+                        <div class="flex items-center justify-between gap-2.5 mb-2">
+                            <div class="flex items-center gap-2.5 min-w-0">
+                                <div class="w-10 h-10 rounded-xl bg-gradient-to-br ${t.swatch} border border-white/20 shrink-0 shadow-inner"></div>
+                                <div class="min-w-0">
+                                    <div class="text-sm font-black text-white truncate flex items-center gap-1.5">
+                                        ${app.clean(t.name)}
+                                        ${isActive ? `<span class="px-1.5 py-0.5 rounded bg-yellow-500/20 text-yellow-400 text-[9px] font-black uppercase">Equipped</span>` : ''}
+                                    </div>
+                                    <div class="text-[11px] font-mono font-black ${isUnlocked ? 'text-emerald-400' : 'text-yellow-400'}">${isUnlocked ? (t.priceCents === 0 ? 'Free' : 'Owned') : t.priceLabel}</div>
+                                </div>
+                            </div>
+                        </div>
+                        <p class="text-[11px] text-neutral-400 leading-snug mb-3">${app.clean(t.tagline)}</p>
+                        <div class="grid grid-cols-2 gap-2">
+                            <button type="button" data-preview-theme="${t.id}" onclick="app.themeShop.previewLive('${t.id}')" class="py-2 rounded-xl text-[11px] font-black uppercase tracking-wider border transition-colors ${isPreviewing ? 'bg-purple-500 text-white border-purple-300' : 'bg-neutral-900 hover:bg-neutral-800 text-neutral-200 border-neutral-700'}">
+                                ${isPreviewing ? 'Previewing' : 'Preview Live'}
+                            </button>
+                            ${isUnlocked
+                                ? `<button type="button" onclick="app.themeShop.equip('${t.id}')" ${isActive ? 'disabled' : ''} class="py-2 rounded-xl text-[11px] font-black uppercase tracking-wider transition-colors ${isActive ? 'bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 cursor-default' : 'bg-yellow-500 hover:bg-yellow-400 text-neutral-950'}">${isActive ? 'Active' : 'Equip'}</button>`
+                                : `<button type="button" onclick="app.themeShop.checkout('${t.id}')" class="py-2 rounded-xl text-[11px] font-black uppercase tracking-wider bg-yellow-500 hover:bg-yellow-400 text-neutral-950 transition-colors">Unlock ${t.priceLabel}</button>`
+                            }
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+            return `
+                <div id="theme-shop-modal" class="fixed inset-0 z-[85] flex items-center justify-end p-3 sm:p-5 pointer-events-none" role="dialog" aria-modal="true" aria-labelledby="shop-modal-title">
+                    <div class="bg-neutral-900/92 backdrop-blur-xl border border-neutral-700 rounded-3xl w-full max-w-md p-4 sm:p-5 shadow-2xl flex flex-col max-h-[86vh] pointer-events-auto">
+                        <div class="flex items-start justify-between gap-2 mb-3">
+                            <div>
+                                <h2 id="shop-modal-title" class="text-lg sm:text-xl font-black text-white uppercase tracking-tight flex items-center gap-2">
+                                    <i data-lucide="palette" class="w-5 h-5 text-purple-400"></i> 3D Hangout Theme Shop
+                                </h2>
+                                <p class="text-[11px] text-neutral-400 mt-0.5">Tap <strong>Preview Live</strong> to transform the 3D board behind this panel. Host themes sync to guests!</p>
+                            </div>
+                            <button type="button" onclick="app.themeShop.close()" aria-label="Close 3D Theme Shop" class="w-9 h-9 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-neutral-300 hover:text-white flex items-center justify-center border border-neutral-700 shrink-0"><i data-lucide="x" class="w-5 h-5"></i></button>
+                        </div>
+                        <div class="space-y-2.5 overflow-y-auto pr-1 flex-1">${cardsHtml}</div>
+                    </div>
+                </div>
+            `;
         }
 
         function templateBotSelectorModal() {
@@ -6061,6 +7129,9 @@
                 app.fetchBlocks();
                 app.fetchMessages();
                 app.fetchPlayers();
+                app.friends.fetch();
+                app.themeShop.fetch();
+                app.friends.consumePendingHangoutLink();
 
                 updateMainView();
             } catch(e) {
@@ -6639,6 +7710,9 @@
                 myColor: color,
                 isBot: false,
                 resultReported: false,
+                isHangout: Boolean(msg?.isHangout),
+                hangoutCode: msg?.hangoutCode || null,
+                roomTheme: msg?.roomTheme || 'classic_studio',
                 opponent
             };
 
@@ -6695,6 +7769,9 @@
                 myColor: color,
                 isBot: false,
                 resultReported: msg?.status === 'completed',
+                isHangout: Boolean(msg?.isHangout),
+                hangoutCode: msg?.hangoutCode || null,
+                roomTheme: msg?.roomTheme || 'classic_studio',
                 opponent
             };
             if (state.mainSubView === 'arena') {
@@ -6798,6 +7875,9 @@
                     app.fetchBlocks();
                     app.fetchMessages();
                     app.fetchPlayers();
+                    app.friends.fetch();
+                    app.themeShop.fetch();
+                    app.friends.consumePendingHangoutLink();
                 } else if (res.status === 404) {
                     // Profile genuinely does not exist yet -> show Create Profile step
                     const usernameInput = getEl('input-username');

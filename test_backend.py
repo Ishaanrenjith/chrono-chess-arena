@@ -1107,3 +1107,158 @@ def test_stockfish_static_wasm_and_js_mime_types(client):
     assert client.get("/static/stockfish/does-not-exist.wasm").status_code == 404
 
 
+# ==========================================
+# 10. FRIENDS HANGOUT, WEBRTC SIGNALING & 3D THEME SHOP
+# ==========================================
+def test_friends_hangout_link_and_webrtc_signaling_relay(client):
+    main.hangout_rooms.clear()
+    uid_a, tok_a = _create_guest_player(client, "HostAlice")
+    uid_b, tok_b = _create_guest_player(client, "FriendBob")
+    uid_c, tok_c = _create_guest_player(client, "StrangerCarl")
+
+    # Fetch Alice's shareable Friend Code
+    alice_friends = client.get("/api/friends", headers=_auth_header(tok_a))
+    assert alice_friends.status_code == 200
+    alice_code = alice_friends.json()["friendCode"]
+    assert alice_code.startswith("CC-")
+
+    # Bob sends friend request using Alice's Friend Code -> Alice accepts
+    req_res = client.post(
+        "/api/friends/request",
+        headers=_auth_header(tok_b),
+        json={"friendCode": alice_code},
+    )
+    assert req_res.status_code == 200
+    friendship_id = req_res.json()["friendshipId"]
+
+    acc_res = client.post(
+        f"/api/friends/{friendship_id}/respond",
+        headers=_auth_header(tok_a),
+        json={"action": "accept"},
+    )
+    assert acc_res.status_code == 200
+
+    # Both see each other in accepted friends list
+    bob_list = client.get("/api/friends", headers=_auth_header(tok_b)).json()["friends"]
+    assert any(f["id"] == uid_a for f in bob_list)
+
+    # Alice creates a shareable Hangout Link and Bob joins -> both receive MATCH_FOUND with isHangout=True
+    with client.websocket_connect(f"/ws/{uid_a}?token={tok_a}") as ws_a:
+        with client.websocket_connect(f"/ws/{uid_b}?token={tok_b}") as ws_b:
+            create_res = client.post("/api/hangout/create", headers=_auth_header(tok_a), json={})
+            assert create_res.status_code == 200
+            hangout_code = create_res.json()["code"]
+            assert f"?hangout={hangout_code}" in create_res.json()["url"]
+
+            join_res = client.post(f"/api/hangout/join/{hangout_code}", headers=_auth_header(tok_b))
+            assert join_res.status_code == 200
+            join_data = join_res.json()
+            assert join_data["isHangout"] is True
+            game_id = join_data["messageId"]
+
+            m_a = ws_a.receive_json()
+            m_b = ws_b.receive_json()
+            assert m_a["type"] == "MATCH_FOUND" and m_a["isHangout"] is True and m_a["color"] == "w"
+            assert m_b["type"] == "MATCH_FOUND" and m_b["isHangout"] is True and m_b["color"] == "b"
+
+            # WebRTC offer/answer/ice/leave relay works in private hangout room
+            ws_a.send_json({"type": "rtc_offer", "gameId": game_id, "sdp": {"type": "offer", "sdp": "v=0"}})
+            relayed_offer = ws_b.receive_json()
+            assert relayed_offer["type"] == "rtc_offer"
+            assert relayed_offer["fromId"] == uid_a
+            assert relayed_offer["sdp"]["type"] == "offer"
+
+            ws_b.send_json({"type": "rtc_answer", "gameId": game_id, "sdp": {"type": "answer", "sdp": "v=0"}})
+            relayed_answer = ws_a.receive_json()
+            assert relayed_answer["type"] == "rtc_answer" and relayed_answer["fromId"] == uid_b
+
+            ws_a.send_json({"type": "rtc_ice", "gameId": game_id, "candidate": {"candidate": "cand1"}})
+            relayed_ice = ws_b.receive_json()
+            assert relayed_ice["type"] == "rtc_ice" and relayed_ice["candidate"]["candidate"] == "cand1"
+
+            ws_a.send_json({"type": "rtc_leave", "gameId": game_id})
+            relayed_leave = ws_b.receive_json()
+            assert relayed_leave["type"] == "rtc_leave" and relayed_leave["fromId"] == uid_a
+
+    # Stranger Carl cannot be directly invited via friendId without being accepted friends
+    denied_inv = client.post("/api/hangout/create", headers=_auth_header(tok_a), json={"friendId": uid_c})
+    assert denied_inv.status_code == 403
+
+
+def test_theme_shop_stripe_webhook_unlock_and_room_sync(client, monkeypatch):
+    import hashlib
+    import hmac
+    import json
+    import time
+
+    monkeypatch.setattr(main, "ALLOW_FREE_BETA", False)
+    monkeypatch.setattr(main, "STRIPE_WEBHOOK_SECRET", "whsec_shop_secret_456")
+
+    uid_host, tok_host = _create_guest_player(client, "ThemeHost")
+    uid_guest, tok_guest = _create_guest_player(client, "ThemeGuest")
+
+    # Shop lists all 5 themes with classic_studio unlocked by default
+    shop = client.get("/api/shop/themes", headers=_auth_header(tok_host)).json()
+    assert len(shop["themes"]) == 5
+    assert shop["activeTheme"] == "classic_studio"
+    assert "classic_studio" in shop["unlockedThemes"]
+
+    # Equipping a locked paid theme is rejected with 402
+    locked = client.post(
+        "/api/shop/equip",
+        headers=_auth_header(tok_host),
+        json={"themeId": "midnight_neon_rooftop"},
+    )
+    assert locked.status_code == 402
+
+    # Valid signed Stripe webhook fulfills theme purchase and notifies player over WS
+    event_theme = {
+        "type": "checkout.session.completed",
+        "data": {
+            "object": {
+                "client_reference_id": uid_host,
+                "customer": "cus_theme_99",
+                "metadata": {
+                    "purchase_type": "theme",
+                    "theme_id": "midnight_neon_rooftop",
+                    "user_id": uid_host,
+                },
+            }
+        },
+    }
+    raw_body = json.dumps(event_theme).encode("utf-8")
+    ts = str(int(time.time()))
+    sig = hmac.new(b"whsec_shop_secret_456", f"{ts}.".encode("utf-8") + raw_body, hashlib.sha256).hexdigest()
+
+    with client.websocket_connect(f"/ws/{uid_host}?token={tok_host}") as ws_host:
+        wh = client.post(
+            "/api/billing/webhook",
+            content=raw_body,
+            headers={"Stripe-Signature": f"t={ts},v1={sig}", "Content-Type": "application/json"},
+        )
+        assert wh.status_code == 200
+        ws_evt = ws_host.receive_json()
+        assert ws_evt["type"] == "THEME_UNLOCKED"
+        assert ws_evt["themeId"] == "midnight_neon_rooftop"
+
+    # Host equips unlocked theme while in an active Hangout room -> guest receives ROOM_THEME_UPDATE
+    with client.websocket_connect(f"/ws/{uid_guest}?token={tok_guest}") as ws_guest:
+        create_res = client.post("/api/hangout/create", headers=_auth_header(tok_host), json={})
+        code = create_res.json()["code"]
+        join_res = client.post(f"/api/hangout/join/{code}", headers=_auth_header(tok_guest))
+        assert join_res.json()["roomTheme"] == "midnight_neon_rooftop"
+        ws_guest.receive_json()  # MATCH_FOUND
+
+        # Switch back to classic_studio -> guest receives live ROOM_THEME_UPDATE
+        eq = client.post(
+            "/api/shop/equip",
+            headers=_auth_header(tok_host),
+            json={"themeId": "classic_studio"},
+        )
+        assert eq.status_code == 200
+        theme_sync = ws_guest.receive_json()
+        assert theme_sync["type"] == "ROOM_THEME_UPDATE"
+        assert theme_sync["themeId"] == "classic_studio"
+
+
+

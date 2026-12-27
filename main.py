@@ -91,7 +91,60 @@ STRIPE_SECRET_KEY = os.getenv("STRIPE_SECRET_KEY", "").strip()
 STRIPE_WEBHOOK_SECRET = os.getenv("STRIPE_WEBHOOK_SECRET", "").strip()
 STRIPE_PRICE_PRO = os.getenv("STRIPE_PRICE_PRO", "").strip()
 STRIPE_PRICE_ORGANIZER = os.getenv("STRIPE_PRICE_ORGANIZER", "").strip()
+STRIPE_PRICE_THEME_NEON = os.getenv("STRIPE_PRICE_THEME_NEON", "").strip()
+STRIPE_PRICE_THEME_CABIN = os.getenv("STRIPE_PRICE_THEME_CABIN", "").strip()
+STRIPE_PRICE_THEME_ROYAL = os.getenv("STRIPE_PRICE_THEME_ROYAL", "").strip()
+STRIPE_PRICE_THEME_OBSIDIAN = os.getenv("STRIPE_PRICE_THEME_OBSIDIAN", "").strip()
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/")
+
+# 3D Hangout Theme Shop Catalog (procedural Three.js materials + lighting + ambient audio)
+HANGOUT_THEMES_CONFIG = {
+    "classic_studio": {
+        "id": "classic_studio",
+        "name": "Classic Studio",
+        "priceCents": 0,
+        "priceLabel": "Free",
+        "tagline": "Warm broadcast key lighting, alabaster & slate board, brushed brass rim.",
+        "accent": "#facc15",
+        "stripePriceEnv": "",
+    },
+    "midnight_neon_rooftop": {
+        "id": "midnight_neon_rooftop",
+        "name": "Midnight Neon Rooftop",
+        "priceCents": 499,
+        "priceLabel": "$4.99",
+        "tagline": "Cyberpunk magenta/cyan skyline lights, glossy carbon board, distant city hum.",
+        "accent": "#38bdf8",
+        "stripePriceEnv": STRIPE_PRICE_THEME_NEON,
+    },
+    "cozy_rainy_cabin": {
+        "id": "cozy_rainy_cabin",
+        "name": "Cozy Rainy Cabin",
+        "priceCents": 499,
+        "priceLabel": "$4.99",
+        "tagline": "Amber fireplace glow, warm cedar & walnut board, soft rain on glass.",
+        "accent": "#fb923c",
+        "stripePriceEnv": STRIPE_PRICE_THEME_CABIN,
+    },
+    "royal_gold_emerald": {
+        "id": "royal_gold_emerald",
+        "name": "Royal Gold & Emerald",
+        "priceCents": 799,
+        "priceLabel": "$7.99",
+        "tagline": "Tournament emerald marble & champagne gold pieces, grand salon resonance.",
+        "accent": "#10b981",
+        "stripePriceEnv": STRIPE_PRICE_THEME_ROYAL,
+    },
+    "obsidian_void": {
+        "id": "obsidian_void",
+        "name": "Obsidian Void",
+        "priceCents": 999,
+        "priceLabel": "$9.99",
+        "tagline": "Pitch-black monolithic obsidian board, violet rim light, ethereal synth drone.",
+        "accent": "#a855f7",
+        "stripePriceEnv": STRIPE_PRICE_THEME_OBSIDIAN,
+    },
+}
 
 # Central single-source-of-truth tier definitions (only lists features currently built and working)
 TIERS_CONFIG = {
@@ -354,6 +407,9 @@ class DBPlayer(Base):
     ageConfirmed = Column(Boolean, default=False)
     ageConfirmedAt = Column(Float, nullable=True)
     locationUpdatedAt = Column(Float, nullable=True)
+    friendCode = Column(String(16), nullable=True, index=True)
+    unlockedThemes = Column(JSON, default=lambda: ["classic_studio"])
+    activeTheme = Column(String(64), default="classic_studio")
     updatedAt = Column(Float, default=_now)
 
 
@@ -373,6 +429,9 @@ class DBMessage(Base):
     status = Column(String(50), default="pending")
     read = Column(Boolean, default=False)
     chatLogs = Column(JSON, default=list)
+    isHangout = Column(Boolean, default=False)
+    hangoutCode = Column(String(32), nullable=True, index=True)
+    roomTheme = Column(String(64), default="classic_studio")
     timestamp = Column(Float, default=_now)
     salt = Column(String(255), default=lambda: secrets.token_hex(16))
 
@@ -415,6 +474,15 @@ class DBBlock(Base):
     createdAt = Column(Float, default=_now)
 
 
+class DBFriendship(Base):
+    __tablename__ = "friendships"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    requester_id = Column(String(255), index=True, nullable=False)
+    addressee_id = Column(String(255), index=True, nullable=False)
+    status = Column(String(32), default="pending", nullable=False)  # pending | accepted | blocked
+    created_at = Column(Float, default=_now)
+
+
 # Create tables & run safe additive migrations
 Base.metadata.create_all(bind=engine)
 
@@ -446,6 +514,9 @@ _COLUMN_MIGRATIONS = [
     ("players", "ageConfirmed", f"BOOLEAN DEFAULT {_BOOL_FALSE}"),
     ("players", "ageConfirmedAt", "FLOAT"),
     ("players", "locationUpdatedAt", "FLOAT"),
+    ("players", "friendCode", "VARCHAR(16)"),
+    ("players", "unlockedThemes", "JSON"),
+    ("players", "activeTheme", "VARCHAR(64) DEFAULT 'classic_studio'"),
     ("reports", "status", "VARCHAR(50) DEFAULT 'open'"),
     ("reports", "adminAction", "VARCHAR(100)"),
     ("reports", "resolvedAt", "FLOAT"),
@@ -457,6 +528,13 @@ _COLUMN_MIGRATIONS = [
     ("messages", "read", f"BOOLEAN DEFAULT {_BOOL_FALSE}"),
     ("messages", "format", "VARCHAR(255)"),
     ("messages", "salt", "VARCHAR(255)"),
+    ("messages", "isHangout", f"BOOLEAN DEFAULT {_BOOL_FALSE}"),
+    ("messages", "hangoutCode", "VARCHAR(32)"),
+    ("messages", "roomTheme", "VARCHAR(64) DEFAULT 'classic_studio'"),
+    ("friendships", "requester_id", "VARCHAR(255)"),
+    ("friendships", "addressee_id", "VARCHAR(255)"),
+    ("friendships", "status", "VARCHAR(32) DEFAULT 'pending'"),
+    ("friendships", "created_at", "FLOAT"),
 ]
 
 for _table, _col, _col_def in _COLUMN_MIGRATIONS:
@@ -956,17 +1034,68 @@ rematch_offers: Dict[str, Dict[str, Any]] = {}
 rematch_lock = asyncio.Lock()
 REMATCH_OFFER_TTL_SECONDS = 10.0
 
+# Waiting private Hangout rooms created via "Copy Hangout Link" (code -> {hostId, roomTheme, format, createdAt})
+hangout_rooms: Dict[str, Dict[str, Any]] = {}
+hangout_lock = asyncio.Lock()
+HANGOUT_TTL_SECONDS = 3600.0
+
+
+def _derive_friend_code(user_id: str) -> str:
+    digest = hashlib.sha256(f"{SECRET_KEY}:fc:{user_id}".encode("utf-8")).hexdigest().upper()
+    return f"CC-{digest[:6]}"
+
+
+def _get_player_unlocked_themes(p: DBPlayer) -> List[str]:
+    raw = getattr(p, "unlockedThemes", None)
+    themes = list(raw) if isinstance(raw, list) else []
+    if "classic_studio" not in themes:
+        themes.insert(0, "classic_studio")
+    if ALLOW_FREE_BETA:
+        for tid in HANGOUT_THEMES_CONFIG.keys():
+            if tid not in themes:
+                themes.append(tid)
+    return [t for t in themes if t in HANGOUT_THEMES_CONFIG]
+
+
+def _get_player_active_theme(p: DBPlayer) -> str:
+    unlocked = _get_player_unlocked_themes(p)
+    active = getattr(p, "activeTheme", None) or "classic_studio"
+    return active if active in unlocked else "classic_studio"
+
+
+def _are_accepted_friends(db: Session, uid_a: str, uid_b: str) -> bool:
+    if not uid_a or not uid_b or uid_a == uid_b:
+        return False
+    row = (
+        db.query(DBFriendship)
+        .filter(
+            DBFriendship.status == "accepted",
+            or_(
+                and_(DBFriendship.requester_id == uid_a, DBFriendship.addressee_id == uid_b),
+                and_(DBFriendship.requester_id == uid_b, DBFriendship.addressee_id == uid_a),
+            ),
+        )
+        .first()
+    )
+    return row is not None
+
 
 async def _dispatch_match_found(matched_msg: DBMessage, is_rematch: bool = False) -> dict:
     formatted = format_message(matched_msg)
     white_uid = matched_msg.senderId
     black_uid = matched_msg.recipientId
+    is_hangout = bool(getattr(matched_msg, "isHangout", False))
+    room_theme = getattr(matched_msg, "roomTheme", None) or "classic_studio"
+    hangout_code = getattr(matched_msg, "hangoutCode", None)
     await manager.send_personal_message(
         {
             "type": "MATCH_FOUND",
             "messageId": matched_msg.id,
             "color": "w",
             "isRematch": is_rematch,
+            "isHangout": is_hangout,
+            "hangoutCode": hangout_code,
+            "roomTheme": room_theme,
             "message": formatted,
         },
         white_uid,
@@ -977,6 +1106,9 @@ async def _dispatch_match_found(matched_msg: DBMessage, is_rematch: bool = False
             "messageId": matched_msg.id,
             "color": "b",
             "isRematch": is_rematch,
+            "isHangout": is_hangout,
+            "hangoutCode": hangout_code,
+            "roomTheme": room_theme,
             "message": formatted,
         },
         black_uid,
@@ -991,7 +1123,11 @@ def _create_accepted_match_row(
     location: str = "Global Quick Match",
     fmt: str = "10+0 Rapid",
     text_msg: str = "Quick Match paired!",
+    is_hangout: bool = False,
+    hangout_code: Optional[str] = None,
+    room_theme: Optional[str] = None,
 ) -> DBMessage:
+    resolved_theme = room_theme if (room_theme in HANGOUT_THEMES_CONFIG) else _get_player_active_theme(white_player)
     new_match = DBMessage(
         id=str(uuid.uuid4()),
         senderId=white_player.id,
@@ -1007,6 +1143,9 @@ def _create_accepted_match_row(
         status="accepted",
         read=True,
         chatLogs=[],
+        isHangout=bool(is_hangout),
+        hangoutCode=hangout_code,
+        roomTheme=resolved_theme,
         timestamp=time.time(),
         salt=secrets.token_hex(16),
     )
@@ -1154,6 +1293,9 @@ def format_player(p: DBPlayer) -> dict:
         "warnings": getattr(p, "warnings", 0) or 0,
         "ageConfirmed": bool(getattr(p, "ageConfirmed", False)),
         "hasBillingCustomer": bool(getattr(p, "stripeCustomerId", None)),
+        "friendCode": getattr(p, "friendCode", None) or _derive_friend_code(p.id),
+        "unlockedThemes": _get_player_unlocked_themes(p),
+        "activeTheme": _get_player_active_theme(p),
     }
 
 
@@ -1173,6 +1315,9 @@ def format_message(m: DBMessage) -> dict:
         "status": m.status,
         "read": bool(m.read),
         "chatLogs": m.chatLogs or [],
+        "isHangout": bool(getattr(m, "isHangout", False)),
+        "hangoutCode": getattr(m, "hangoutCode", None),
+        "roomTheme": getattr(m, "roomTheme", None) or "classic_studio",
         "timestamp": m.timestamp,
         "salt": m.salt,
     }
@@ -1475,11 +1620,22 @@ async def create_or_update_player(
                 warnings=0,
                 ageConfirmed=True,
                 ageConfirmedAt=time.time(),
+                friendCode=_derive_friend_code(player.id),
+                unlockedThemes=["classic_studio"],
+                activeTheme="classic_studio",
             )
             db.add(db_player)
         elif player.ageConfirmed and not getattr(db_player, "ageConfirmed", False):
             db_player.ageConfirmed = True
             db_player.ageConfirmedAt = time.time()
+
+        if not getattr(db_player, "friendCode", None):
+            db_player.friendCode = _derive_friend_code(player.id)
+        if not getattr(db_player, "unlockedThemes", None):
+            db_player.unlockedThemes = ["classic_studio"]
+            flag_modified(db_player, "unlockedThemes")
+        if not getattr(db_player, "activeTheme", None):
+            db_player.activeTheme = "classic_studio"
 
         db_player.name = (player.name or "Player").strip()
         db_player.avatar = player.avatar or db_player.avatar or (
@@ -1718,21 +1874,43 @@ async def stripe_billing_webhook(request: Request, db: Session = Depends(get_db)
     if event_type == "checkout.session.completed":
         metadata = obj.get("metadata") or {}
         uid = metadata.get("user_id") or obj.get("client_reference_id")
-        tier = metadata.get("tier") or "pro"
-        if tier not in ("pro", "organizer"):
-            tier = "pro"
+        purchase_type = metadata.get("purchase_type") or "tier"
         if uid:
             player = db.query(DBPlayer).filter(DBPlayer.id == uid).first()
             if player:
-                player.tier = tier
-                player.isPremium = True
                 if obj.get("customer"):
                     player.stripeCustomerId = str(obj["customer"])
-                if obj.get("subscription"):
-                    player.stripeSubscriptionId = str(obj["subscription"])
-                player.updatedAt = time.time()
-                db.commit()
-                await manager.broadcast_radar_update(format_player(player))
+                if purchase_type == "theme":
+                    theme_id = str(metadata.get("theme_id") or "").strip()
+                    if theme_id in HANGOUT_THEMES_CONFIG:
+                        unlocked = _get_player_unlocked_themes(player)
+                        if theme_id not in unlocked:
+                            unlocked.append(theme_id)
+                        player.unlockedThemes = unlocked
+                        flag_modified(player, "unlockedThemes")
+                        player.activeTheme = theme_id
+                        player.updatedAt = time.time()
+                        db.commit()
+                        await manager.send_personal_message(
+                            {
+                                "type": "THEME_UNLOCKED",
+                                "themeId": theme_id,
+                                "unlockedThemes": unlocked,
+                                "activeTheme": theme_id,
+                            },
+                            uid,
+                        )
+                else:
+                    tier = metadata.get("tier") or "pro"
+                    if tier not in ("pro", "organizer"):
+                        tier = "pro"
+                    player.tier = tier
+                    player.isPremium = True
+                    if obj.get("subscription"):
+                        player.stripeSubscriptionId = str(obj["subscription"])
+                    player.updatedAt = time.time()
+                    db.commit()
+                    await manager.broadcast_radar_update(format_player(player))
 
     elif event_type in ("customer.subscription.deleted", "customer.subscription.updated"):
         customer_id = obj.get("customer")
@@ -1784,6 +1962,588 @@ async def create_billing_portal(
     if resp.status_code >= 400:
         raise HTTPException(status_code=502, detail="Could not create Stripe billing portal session.")
     return {"url": resp.json().get("url")}
+
+
+# ==========================================
+# 9B. FRIENDS, PRIVATE HANGOUT ROOMS & 3D THEME SHOP
+# ==========================================
+class FriendRequestBody(BaseModel):
+    friendCode: Optional[str] = Field(default=None, max_length=32)
+    targetUserId: Optional[str] = Field(default=None, max_length=255)
+
+
+class FriendRespondBody(BaseModel):
+    action: str = Field(..., max_length=32)  # accept | decline | block
+
+
+class HangoutCreateBody(BaseModel):
+    friendId: Optional[str] = Field(default=None, max_length=255)
+    format: Optional[str] = Field(default="10+0 Hangout", max_length=100)
+
+
+class ShopThemeRequest(BaseModel):
+    themeId: str = Field(..., max_length=64)
+    successUrl: Optional[str] = Field(default=None, max_length=500)
+    cancelUrl: Optional[str] = Field(default=None, max_length=500)
+
+
+def _format_friend_summary(p: DBPlayer) -> dict:
+    return {
+        "id": p.id,
+        "name": p.name or "Player",
+        "avatar": _sanitize_url(p.avatar)
+        or f"https://api.dicebear.com/9.x/bottts-neutral/svg?seed={urllib.parse.quote(p.id)}&backgroundColor=eab308",
+        "elo": p.elo if p.elo is not None else 1200,
+        "isOnline": bool(p.isOnline) and not bool(getattr(p, "isBanned", False)),
+        "friendCode": getattr(p, "friendCode", None) or _derive_friend_code(p.id),
+        "activeTheme": _get_player_active_theme(p),
+    }
+
+
+@app.get("/api/friends")
+async def list_friends(
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    uid = current_user["uid"]
+    me = db.query(DBPlayer).filter(DBPlayer.id == uid).first()
+    if not me:
+        raise HTTPException(status_code=404, detail="Player not found")
+    if not getattr(me, "friendCode", None):
+        me.friendCode = _derive_friend_code(uid)
+        db.commit()
+
+    blocked_peers = _get_blocked_peer_ids(db, uid)
+    rows = (
+        db.query(DBFriendship)
+        .filter(
+            DBFriendship.status.in_(["pending", "accepted"]),
+            or_(DBFriendship.requester_id == uid, DBFriendship.addressee_id == uid),
+        )
+        .order_by(DBFriendship.created_at.desc())
+        .all()
+    )
+
+    peer_ids = list({r.addressee_id if r.requester_id == uid else r.requester_id for r in rows})
+    peers_by_id: Dict[str, DBPlayer] = {}
+    if peer_ids:
+        for p in db.query(DBPlayer).filter(DBPlayer.id.in_(peer_ids)).all():
+            peers_by_id[p.id] = p
+
+    friends = []
+    incoming = []
+    outgoing = []
+    for r in rows:
+        peer_id = r.addressee_id if r.requester_id == uid else r.requester_id
+        if peer_id in blocked_peers:
+            continue
+        peer = peers_by_id.get(peer_id)
+        if not peer or getattr(peer, "isBanned", False):
+            continue
+        summary = _format_friend_summary(peer)
+        summary["friendshipId"] = r.id
+        summary["createdAt"] = r.created_at
+        if r.status == "accepted":
+            friends.append(summary)
+        elif r.addressee_id == uid:
+            incoming.append(summary)
+        else:
+            outgoing.append(summary)
+
+    # Sort online friends first, then alphabetically
+    friends.sort(key=lambda f: (not f["isOnline"], (f["name"] or "").lower()))
+    return {
+        "friendCode": me.friendCode,
+        "friends": friends,
+        "incomingRequests": incoming,
+        "outgoingRequests": outgoing,
+    }
+
+
+@app.post("/api/friends/request")
+async def send_friend_request(
+    req: FriendRequestBody,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    uid = current_user["uid"]
+    me = db.query(DBPlayer).filter(DBPlayer.id == uid).first()
+    if not me:
+        raise HTTPException(status_code=404, detail="Player profile not found")
+    if getattr(me, "isBanned", False):
+        raise HTTPException(status_code=403, detail="Account banned")
+
+    target = None
+    if req.targetUserId:
+        target = db.query(DBPlayer).filter(DBPlayer.id == req.targetUserId.strip()).first()
+    elif req.friendCode:
+        code = req.friendCode.strip().upper()
+        if not code.startswith("CC-") and len(code) == 6:
+            code = f"CC-{code}"
+        target = db.query(DBPlayer).filter(DBPlayer.friendCode == code).first()
+        if not target:
+            # Backfill scan for legacy players created before friendCode column existed
+            for candidate in db.query(DBPlayer).filter(DBPlayer.friendCode.is_(None)).limit(500).all():
+                derived = _derive_friend_code(candidate.id)
+                candidate.friendCode = derived
+                if derived == code:
+                    target = candidate
+            db.commit()
+    else:
+        raise HTTPException(status_code=400, detail="Provide a friendCode or targetUserId")
+
+    if not target or getattr(target, "isBanned", False) or getattr(target, "isBot", False):
+        raise HTTPException(status_code=404, detail="No player found with that Friend Code")
+    if target.id == uid:
+        raise HTTPException(status_code=400, detail="You cannot add yourself as a friend")
+    if target.id in _get_blocked_peer_ids(db, uid):
+        raise HTTPException(status_code=403, detail="Cannot send a friend request to this player")
+
+    existing = (
+        db.query(DBFriendship)
+        .filter(
+            or_(
+                and_(DBFriendship.requester_id == uid, DBFriendship.addressee_id == target.id),
+                and_(DBFriendship.requester_id == target.id, DBFriendship.addressee_id == uid),
+            )
+        )
+        .first()
+    )
+    if existing:
+        if existing.status == "blocked":
+            raise HTTPException(status_code=403, detail="Cannot send a friend request to this player")
+        if existing.status == "accepted":
+            return {"status": "accepted", "friendshipId": existing.id, "friend": _format_friend_summary(target)}
+        if existing.requester_id == target.id and existing.status == "pending":
+            existing.status = "accepted"
+            db.commit()
+            await manager.send_personal_message(
+                {"type": "FRIEND_UPDATE", "action": "accepted", "fromName": me.name or "Player"},
+                target.id,
+            )
+            return {"status": "accepted", "friendshipId": existing.id, "friend": _format_friend_summary(target)}
+        return {"status": "pending", "friendshipId": existing.id, "friend": _format_friend_summary(target)}
+
+    row = DBFriendship(
+        requester_id=uid,
+        addressee_id=target.id,
+        status="pending",
+        created_at=time.time(),
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+
+    await manager.send_personal_message(
+        {
+            "type": "FRIEND_REQUEST",
+            "friendshipId": row.id,
+            "fromId": uid,
+            "fromName": me.name or "Player",
+        },
+        target.id,
+    )
+    return {"status": "pending", "friendshipId": row.id, "friend": _format_friend_summary(target)}
+
+
+@app.post("/api/friends/{friendship_id}/respond")
+async def respond_friend_request(
+    friendship_id: int,
+    body: FriendRespondBody,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    uid = current_user["uid"]
+    action = body.action.strip().lower()
+    if action not in ("accept", "decline", "block"):
+        raise HTTPException(status_code=400, detail="Action must be accept, decline, or block")
+
+    row = db.query(DBFriendship).filter(DBFriendship.id == friendship_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Friend request not found")
+    if row.addressee_id != uid and row.requester_id != uid:
+        raise HTTPException(status_code=403, detail="Not a participant in this friendship")
+
+    other_id = row.requester_id if row.addressee_id == uid else row.addressee_id
+    me = db.query(DBPlayer).filter(DBPlayer.id == uid).first()
+
+    if action == "accept":
+        if row.addressee_id != uid:
+            raise HTTPException(status_code=403, detail="Only the recipient can accept a friend request")
+        row.status = "accepted"
+        db.commit()
+        await manager.send_personal_message(
+            {"type": "FRIEND_UPDATE", "action": "accepted", "fromName": (me.name if me else "Player")},
+            other_id,
+        )
+        return {"status": "accepted", "friendshipId": row.id}
+
+    if action == "block":
+        row.status = "blocked"
+        exists_blk = (
+            db.query(DBBlock)
+            .filter(DBBlock.blockerId == uid, DBBlock.blockedId == other_id)
+            .first()
+        )
+        if not exists_blk:
+            db.add(DBBlock(blockerId=uid, blockedId=other_id, createdAt=time.time()))
+        db.commit()
+        return {"status": "blocked", "friendshipId": row.id}
+
+    # decline
+    db.delete(row)
+    db.commit()
+    await manager.send_personal_message(
+        {"type": "FRIEND_UPDATE", "action": "declined", "fromName": (me.name if me else "Player")},
+        other_id,
+    )
+    return {"status": "declined"}
+
+
+@app.delete("/api/friends/{friend_user_id}")
+async def remove_friend(
+    friend_user_id: str,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    uid = current_user["uid"]
+    row = (
+        db.query(DBFriendship)
+        .filter(
+            or_(
+                and_(DBFriendship.requester_id == uid, DBFriendship.addressee_id == friend_user_id),
+                and_(DBFriendship.requester_id == friend_user_id, DBFriendship.addressee_id == uid),
+            )
+        )
+        .first()
+    )
+    if row:
+        db.delete(row)
+        db.commit()
+    return {"status": "removed"}
+
+
+@app.post("/api/hangout/create")
+async def create_hangout_room(
+    body: HangoutCreateBody,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    uid = current_user["uid"]
+    host = db.query(DBPlayer).filter(DBPlayer.id == uid).first()
+    if not host:
+        raise HTTPException(status_code=404, detail="Player not found")
+    if getattr(host, "isBanned", False):
+        raise HTTPException(status_code=403, detail="Account banned")
+
+    now = time.time()
+    host.isOnline = True
+    host.updatedAt = now
+    db.commit()
+
+    room_theme = _get_player_active_theme(host)
+    code = secrets.token_hex(4).upper()
+    base_url = PUBLIC_BASE_URL or str(request.base_url).rstrip("/")
+
+    # Direct one-click "Invite to Table" with an accepted friend
+    if body.friendId:
+        friend_id = body.friendId.strip()
+        if friend_id == uid:
+            raise HTTPException(status_code=400, detail="Cannot invite yourself")
+        if friend_id in _get_blocked_peer_ids(db, uid):
+            raise HTTPException(status_code=403, detail="Cannot invite this player")
+        if not _are_accepted_friends(db, uid, friend_id):
+            raise HTTPException(status_code=403, detail="You can only invite accepted friends directly")
+        friend = db.query(DBPlayer).filter(DBPlayer.id == friend_id).first()
+        if not friend or getattr(friend, "isBanned", False):
+            raise HTTPException(status_code=404, detail="Friend not found")
+
+        matched_msg = _create_accepted_match_row(
+            db,
+            white_player=host,
+            black_player=friend,
+            location="Private Hangout Table",
+            fmt=body.format or "10+0 Hangout",
+            text_msg=f"{host.name or 'Friend'} invited you to a Private 3D Hangout!",
+            is_hangout=True,
+            hangout_code=code,
+            room_theme=room_theme,
+        )
+        formatted = await _dispatch_match_found(matched_msg, is_rematch=False)
+        return {
+            "status": "started",
+            "messageId": matched_msg.id,
+            "color": "w",
+            "hangoutCode": code,
+            "roomTheme": room_theme,
+            "url": f"{base_url}/?hangout={code}",
+            "message": formatted,
+        }
+
+    # Shareable one-click Hangout Link ("Copy Hangout Link")
+    async with hangout_lock:
+        stale_codes = [
+            c for c, info in hangout_rooms.items() if (now - float(info.get("createdAt", 0))) > HANGOUT_TTL_SECONDS
+        ]
+        for c in stale_codes:
+            hangout_rooms.pop(c, None)
+        hangout_rooms[code] = {
+            "code": code,
+            "hostId": uid,
+            "hostName": host.name or "Player",
+            "roomTheme": room_theme,
+            "format": body.format or "10+0 Hangout",
+            "createdAt": now,
+        }
+
+    return {
+        "status": "waiting",
+        "code": code,
+        "roomTheme": room_theme,
+        "url": f"{base_url}/?hangout={code}",
+    }
+
+
+@app.post("/api/hangout/join/{code}")
+async def join_hangout_room(
+    code: str,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    uid = current_user["uid"]
+    norm_code = code.strip().upper()
+    guest = db.query(DBPlayer).filter(DBPlayer.id == uid).first()
+    if not guest:
+        raise HTTPException(status_code=404, detail="Player not found")
+    if getattr(guest, "isBanned", False):
+        raise HTTPException(status_code=403, detail="Account banned")
+
+    now = time.time()
+    async with hangout_lock:
+        room = hangout_rooms.get(norm_code)
+        if not room or (now - float(room.get("createdAt", 0))) > HANGOUT_TTL_SECONDS:
+            hangout_rooms.pop(norm_code, None)
+            raise HTTPException(status_code=404, detail="Hangout link not found or expired")
+        if room["hostId"] == uid:
+            return {
+                "status": "waiting",
+                "code": norm_code,
+                "roomTheme": room.get("roomTheme", "classic_studio"),
+                "message": "Share this link with a friend—you're hosting this table!",
+            }
+        host_id = room["hostId"]
+        room_fmt = room.get("format") or "10+0 Hangout"
+        room_theme_snapshot = room.get("roomTheme") or "classic_studio"
+        hangout_rooms.pop(norm_code, None)
+
+    if host_id in _get_blocked_peer_ids(db, uid):
+        raise HTTPException(status_code=403, detail="Unable to join this hangout room")
+
+    host = db.query(DBPlayer).filter(DBPlayer.id == host_id).first()
+    if not host or getattr(host, "isBanned", False):
+        raise HTTPException(status_code=404, detail="Hangout host is no longer available")
+
+    # Use the host's latest equipped theme when guest joins
+    room_theme = _get_player_active_theme(host) or room_theme_snapshot
+    matched_msg = _create_accepted_match_row(
+        db,
+        white_player=host,
+        black_player=guest,
+        location="Private Hangout Table",
+        fmt=room_fmt,
+        text_msg=f"Joined {host.name or 'Host'}'s Private 3D Hangout!",
+        is_hangout=True,
+        hangout_code=norm_code,
+        room_theme=room_theme,
+    )
+    formatted = await _dispatch_match_found(matched_msg, is_rematch=False)
+    return {
+        "status": "matched",
+        "messageId": matched_msg.id,
+        "color": "b",
+        "isHangout": True,
+        "hangoutCode": norm_code,
+        "roomTheme": room_theme,
+        "message": formatted,
+    }
+
+
+@app.get("/api/shop/themes")
+async def get_shop_themes(
+    db: Session = Depends(get_db),
+    current_user: Optional[dict] = Depends(get_optional_user),
+):
+    unlocked = ["classic_studio"]
+    active_theme = "classic_studio"
+    if current_user:
+        player = db.query(DBPlayer).filter(DBPlayer.id == current_user["uid"]).first()
+        if player:
+            unlocked = _get_player_unlocked_themes(player)
+            active_theme = _get_player_active_theme(player)
+    elif ALLOW_FREE_BETA:
+        unlocked = list(HANGOUT_THEMES_CONFIG.keys())
+
+    items = []
+    for tid, cfg in HANGOUT_THEMES_CONFIG.items():
+        items.append(
+            {
+                "id": cfg["id"],
+                "name": cfg["name"],
+                "priceCents": cfg["priceCents"],
+                "priceLabel": cfg["priceLabel"],
+                "tagline": cfg["tagline"],
+                "accent": cfg["accent"],
+                "unlocked": tid in unlocked,
+                "active": tid == active_theme,
+            }
+        )
+    return {
+        "themes": items,
+        "unlockedThemes": unlocked,
+        "activeTheme": active_theme,
+        "billingEnabled": bool(STRIPE_SECRET_KEY),
+    }
+
+
+@app.post("/api/shop/equip")
+async def equip_shop_theme(
+    req: ShopThemeRequest,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    theme_id = req.themeId.strip()
+    if theme_id not in HANGOUT_THEMES_CONFIG:
+        raise HTTPException(status_code=404, detail="Theme not found")
+    uid = current_user["uid"]
+    player = db.query(DBPlayer).filter(DBPlayer.id == uid).first()
+    if not player:
+        raise HTTPException(status_code=404, detail="Player not found")
+
+    unlocked = _get_player_unlocked_themes(player)
+    if theme_id not in unlocked:
+        raise HTTPException(status_code=402, detail="Unlock this 3D Hangout Theme in the Shop first")
+
+    player.activeTheme = theme_id
+    player.updatedAt = time.time()
+
+    # Sync host's newly equipped theme to any waiting hangout rooms and active hosted matches
+    async with hangout_lock:
+        for info in hangout_rooms.values():
+            if info.get("hostId") == uid:
+                info["roomTheme"] = theme_id
+
+    active_hosted = (
+        db.query(DBMessage)
+        .filter(DBMessage.senderId == uid, DBMessage.status == "accepted")
+        .order_by(DBMessage.timestamp.desc())
+        .limit(5)
+        .all()
+    )
+    sync_targets: List[Tuple[str, str]] = []
+    for m in active_hosted:
+        m.roomTheme = theme_id
+        sync_targets.append((m.recipientId, m.id))
+
+    db.commit()
+
+    for guest_uid, gid in sync_targets:
+        await manager.send_personal_message(
+            {
+                "type": "ROOM_THEME_UPDATE",
+                "gameId": gid,
+                "themeId": theme_id,
+                "hostName": player.name or "Host",
+            },
+            guest_uid,
+        )
+
+    return {"status": "equipped", "activeTheme": theme_id, "unlockedThemes": unlocked}
+
+
+@app.post("/api/shop/checkout")
+async def create_shop_checkout(
+    req: ShopThemeRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    theme_id = req.themeId.strip()
+    theme_cfg = HANGOUT_THEMES_CONFIG.get(theme_id)
+    if not theme_cfg:
+        raise HTTPException(status_code=404, detail="Theme not found")
+
+    uid = current_user["uid"]
+    player = db.query(DBPlayer).filter(DBPlayer.id == uid).first()
+    if not player:
+        raise HTTPException(status_code=404, detail="Player not found")
+
+    unlocked = _get_player_unlocked_themes(player)
+    if theme_id in unlocked or theme_cfg["priceCents"] == 0 or ALLOW_FREE_BETA:
+        if theme_id not in unlocked:
+            unlocked.append(theme_id)
+            player.unlockedThemes = unlocked
+            flag_modified(player, "unlockedThemes")
+        player.activeTheme = theme_id
+        db.commit()
+        return {
+            "mode": "unlocked",
+            "themeId": theme_id,
+            "unlockedThemes": unlocked,
+            "activeTheme": theme_id,
+        }
+
+    if not STRIPE_SECRET_KEY:
+        raise HTTPException(
+            status_code=503,
+            detail="Stripe Shop checkout is not configured on this server yet. Use Preview Live to test themes!",
+        )
+
+    base_url = PUBLIC_BASE_URL or str(request.base_url).rstrip("/")
+    success_url = (
+        req.successUrl
+        if (req.successUrl and req.successUrl.startswith(base_url))
+        else f"{base_url}/?shop=success&theme={urllib.parse.quote(theme_id)}"
+    )
+    cancel_url = (
+        req.cancelUrl
+        if (req.cancelUrl and req.cancelUrl.startswith(base_url))
+        else f"{base_url}/?shop=cancelled"
+    )
+
+    form_data = {
+        "mode": "payment",
+        "success_url": success_url,
+        "cancel_url": cancel_url,
+        "client_reference_id": uid,
+        "metadata[purchase_type]": "theme",
+        "metadata[theme_id]": theme_id,
+        "metadata[user_id]": uid,
+    }
+    if theme_cfg.get("stripePriceEnv"):
+        form_data["line_items[0][price]"] = theme_cfg["stripePriceEnv"]
+        form_data["line_items[0][quantity]"] = "1"
+    else:
+        form_data["line_items[0][price_data][currency]"] = "usd"
+        form_data["line_items[0][price_data][unit_amount]"] = str(theme_cfg["priceCents"])
+        form_data["line_items[0][price_data][product_data][name]"] = f"{APP_NAME} 3D Theme: {theme_cfg['name']}"
+        form_data["line_items[0][price_data][product_data][description]"] = theme_cfg["tagline"]
+        form_data["line_items[0][quantity]"] = "1"
+
+    if getattr(player, "stripeCustomerId", None):
+        form_data["customer"] = player.stripeCustomerId
+
+    async with httpx.AsyncClient(timeout=10.0) as client_http:
+        resp = await client_http.post(
+            "https://api.stripe.com/v1/checkout/sessions",
+            auth=(STRIPE_SECRET_KEY, ""),
+            data=form_data,
+        )
+    if resp.status_code >= 400:
+        logger.error("Stripe shop checkout error: %s", resp.text)
+        raise HTTPException(status_code=502, detail="Could not create Stripe checkout session.")
+    data = resp.json()
+    return {"mode": "stripe", "url": data.get("url"), "sessionId": data.get("id")}
 
 
 @app.get("/api/players")
@@ -3041,6 +3801,9 @@ async def websocket_endpoint(
                                         location=prev_msg.location or "Arena Rematch",
                                         fmt=prev_msg.format or "10+0 Rapid",
                                         text_msg="Instant Rematch!",
+                                        is_hangout=bool(getattr(prev_msg, "isHangout", False)),
+                                        hangout_code=getattr(prev_msg, "hangoutCode", None),
+                                        room_theme=getattr(prev_msg, "roomTheme", None) or _get_player_active_theme(new_white),
                                     )
                                     matchmaking_queue.pop(me_player.id, None)
                                     matchmaking_queue.pop(opp_player.id, None)
@@ -3078,6 +3841,36 @@ async def websocket_endpoint(
                 if notify_self is not None:
                     await manager.send_personal_message(notify_self, user_id)
 
+            elif data.get("type") in ("rtc_offer", "rtc_answer", "rtc_ice", "rtc_leave"):
+                rtc_type = data.get("type")
+                game_id = str(data.get("gameId") or "").strip()
+                if not game_id:
+                    continue
+                target_peer_id = None
+                db = SessionLocal()
+                try:
+                    room_msg = db.query(DBMessage).filter(DBMessage.id == game_id).first()
+                    if room_msg and user_id in (room_msg.senderId, room_msg.recipientId):
+                        peer_id = room_msg.recipientId if room_msg.senderId == user_id else room_msg.senderId
+                        if peer_id not in _get_blocked_peer_ids(db, user_id):
+                            # Strictly restrict WebRTC Facecam signaling to private Hangout rooms or accepted friends
+                            if bool(getattr(room_msg, "isHangout", False)) or _are_accepted_friends(db, user_id, peer_id):
+                                target_peer_id = peer_id
+                finally:
+                    db.close()
+
+                if target_peer_id:
+                    relay_payload: Dict[str, Any] = {
+                        "type": rtc_type,
+                        "gameId": game_id,
+                        "fromId": user_id,
+                    }
+                    if rtc_type in ("rtc_offer", "rtc_answer") and data.get("sdp") is not None:
+                        relay_payload["sdp"] = data.get("sdp")
+                    elif rtc_type == "rtc_ice" and data.get("candidate") is not None:
+                        relay_payload["candidate"] = data.get("candidate")
+                    await manager.send_personal_message(relay_payload, target_peer_id)
+
     except WebSocketDisconnect:
         removed_active = manager.disconnect(user_id, websocket)
         if removed_active:
@@ -3101,7 +3894,20 @@ async def websocket_endpoint(
             db = SessionLocal()
             formatted_player = None
             blocked_peers = set()
+            rtc_notify_peers: List[Tuple[str, str]] = []
             try:
+                active_hangouts = (
+                    db.query(DBMessage)
+                    .filter(
+                        DBMessage.status == "accepted",
+                        or_(DBMessage.senderId == user_id, DBMessage.recipientId == user_id),
+                    )
+                    .all()
+                )
+                for hm in active_hangouts:
+                    peer_id = hm.recipientId if hm.senderId == user_id else hm.senderId
+                    if bool(getattr(hm, "isHangout", False)) or _are_accepted_friends(db, user_id, peer_id):
+                        rtc_notify_peers.append((peer_id, hm.id))
                 db_player = db.query(DBPlayer).filter(DBPlayer.id == user_id).first()
                 if db_player:
                     db_player.isOnline = False
@@ -3114,6 +3920,13 @@ async def websocket_endpoint(
             finally:
                 db.close()
 
+            for peer_id, gid in rtc_notify_peers:
+                asyncio.create_task(
+                    manager.send_personal_message(
+                        {"type": "rtc_leave", "gameId": gid, "fromId": user_id},
+                        peer_id,
+                    )
+                )
             if formatted_player:
                 asyncio.create_task(manager.broadcast_radar_update(formatted_player, exclude_uids=blocked_peers))
 
