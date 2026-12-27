@@ -2654,7 +2654,7 @@
             return `
                 <div id="arena-root" class="absolute inset-0 z-0 overflow-hidden bg-black pointer-events-auto">
                     <video id="ar-webcam-bg" autoplay playsinline muted class="absolute inset-0 w-full h-full object-cover z-0 hidden" style="transform: scaleX(-1);"></video>
-                    <div id="ar-canvas-container" class="absolute inset-0 z-10 w-full h-full touch-none overflow-hidden"><div id="rain-overlay" class="glass-droplets origin-center"></div></div>
+                    <div id="ar-canvas-container" class="absolute inset-0 z-10 w-full h-full touch-none overflow-hidden"></div>
 
                     <!-- Game Over Overlay -->
                     <div id="game-over-banner" class="absolute inset-0 z-[100] flex items-center justify-center pointer-events-none opacity-0 transition-opacity duration-300 hidden">
@@ -2868,7 +2868,6 @@
                                         <select id="weather-select" onchange="app.updateConditions()" class="bg-white/[0.05] border border-white/[0.09] rounded-[10px] px-2.5 py-1.5 text-[11px] font-medium text-neutral-200 outline-none focus:border-[#d4af37] cursor-pointer">
                                             <option value="clear" class="bg-[#111318]" selected>Clear</option>
                                             <option value="overcast" class="bg-[#111318]">Soft Diffused</option>
-                                            <option value="rain" class="bg-[#111318]">Rain</option>
                                         </select>
                                     </div>
                                     <div class="flex items-center justify-between pt-1 text-[11px] text-neutral-400">
@@ -3692,84 +3691,27 @@
                 blackPiece: new THREE.MeshPhysicalMaterial({
                     color: 0x16181d, roughness: 0.30, metalness: 0.64, clearcoat: 0.48, clearcoatRoughness: 0.18, envMapIntensity: 1.22
                 }),
-                // Sleek Matte Architectural Concrete & Dark Smoked-Oak Table Slab (glare-free roughness: 0.78)
+                // Sleek Matte Dark Charcoal Slate/Concrete Table (zero mirror glare)
                 tableTop: new THREE.MeshPhysicalMaterial({
-                    color: 0x191b22, map: textures.matteConcreteTex, bumpMap: textures.matteConcreteTex, bumpScale: 0.0014,
-                    roughness: 0.78, metalness: 0.05, clearcoat: 0.03, clearcoatRoughness: 0.82, envMapIntensity: 0.32
+                    color: 0x181b22,
+                    bumpMap: textures.darkSquareBump,
+                    bumpScale: 0.0009,
+                    roughness: 0.85,
+                    metalness: 0.05,
+                    clearcoat: 0,
+                    clearcoatRoughness: 1.0,
+                    envMapIntensity: 0.15
                 }),
                 tableBorder: new THREE.MeshPhysicalMaterial({
-                    color: 0x1e1916, map: textures.mahoganyWoodTex,
-                    roughness: 0.78, metalness: 0.04, clearcoat: 0.04, clearcoatRoughness: 0.78, envMapIntensity: 0.30
+                    color: 0x161920,
+                    roughness: 0.85,
+                    metalness: 0.05,
+                    clearcoat: 0,
+                    clearcoatRoughness: 1.0,
+                    envMapIntensity: 0.15
                 }),
                 contactShadow: new THREE.MeshBasicMaterial({ map: textures.contactShadowTex, transparent: true, depthWrite: false, opacity: 0.58 })
             };
-        }
-
-        function createMatteConcreteTexture() {
-            const canvas = document.createElement('canvas');
-            canvas.width = 512; canvas.height = 512;
-            const ctx = canvas.getContext('2d');
-            ctx.fillStyle = '#d4d6dc';
-            ctx.fillRect(0, 0, 512, 512);
-            // Soft architectural concrete tonal clouds
-            for (let i = 0; i < 42; i++) {
-                const x = Math.random() * 512, y = Math.random() * 512;
-                const rad = 40 + Math.random() * 110;
-                const g = ctx.createRadialGradient(x, y, 2, x, y, rad);
-                const tone = Math.random() > 0.5 ? 'rgba(255,255,255,0.035)' : 'rgba(18,20,26,0.045)';
-                g.addColorStop(0, tone);
-                g.addColorStop(1, 'rgba(0,0,0,0)');
-                ctx.fillStyle = g;
-                ctx.fillRect(x - rad, y - rad, rad * 2, rad * 2);
-            }
-            // Subtle micro-grain speckles for glare-free matte concrete depth
-            for (let i = 0; i < 3200; i++) {
-                const v = 185 + Math.floor(Math.random() * 55);
-                ctx.fillStyle = `rgba(${v},${v},${v + 4},0.07)`;
-                ctx.fillRect(Math.random() * 512, Math.random() * 512, 1.5, 1.5);
-            }
-            const tex = new THREE.CanvasTexture(canvas);
-            tex.colorSpace = THREE.SRGBColorSpace;
-            tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-            tex.repeat.set(3, 2);
-            return tex;
-        }
-
-        function createArchitecturalStudioBackdropTexture() {
-            const canvas = document.createElement('canvas');
-            canvas.width = 1024; canvas.height = 512;
-            const ctx = canvas.getContext('2d');
-
-            // Calm moody warm-charcoal & deep-slate vertical architectural cyclorama
-            const bgGrad = ctx.createLinearGradient(0, 0, 0, 512);
-            bgGrad.addColorStop(0.00, '#12151c');
-            bgGrad.addColorStop(0.28, '#1a1e28');
-            bgGrad.addColorStop(0.52, '#161820');
-            bgGrad.addColorStop(0.68, '#111318');
-            bgGrad.addColorStop(1.00, '#090a0e');
-            ctx.fillStyle = bgGrad;
-            ctx.fillRect(0, 0, 1024, 512);
-
-            // Soft overhead gallery studio skylight pool
-            const topGlow = ctx.createRadialGradient(512, 105, 18, 512, 120, 420);
-            topGlow.addColorStop(0.0, 'rgba(232, 224, 210, 0.14)');
-            topGlow.addColorStop(0.45, 'rgba(130, 148, 178, 0.06)');
-            topGlow.addColorStop(1.0, 'rgba(17, 19, 24, 0)');
-            ctx.fillStyle = topGlow;
-            ctx.fillRect(0, 0, 1024, 512);
-
-            // Subtle warm architectural horizon rim glow behind the board silhouette
-            const horizonGlow = ctx.createRadialGradient(512, 265, 10, 512, 265, 480);
-            horizonGlow.addColorStop(0.0, 'rgba(212, 175, 55, 0.06)');
-            horizonGlow.addColorStop(0.5, 'rgba(72, 82, 104, 0.05)');
-            horizonGlow.addColorStop(1.0, 'rgba(17, 19, 24, 0)');
-            ctx.fillStyle = horizonGlow;
-            ctx.fillRect(0, 0, 1024, 512);
-
-            const tex = new THREE.CanvasTexture(canvas);
-            tex.colorSpace = THREE.SRGBColorSpace;
-            tex.mapping = THREE.EquirectangularReflectionMapping;
-            return tex;
         }
 
         function initSharedARAssets() {
@@ -3777,9 +3719,8 @@
             const darkSquareBump = createProceduralSquareTexture(false);
             const walnutWoodTex = createWoodGrainColorTexture('#362217', '#23150d', '#493020');
             const mahoganyWoodTex = createWoodGrainColorTexture('#251812', '#170e0a', '#352218');
-            const matteConcreteTex = createMatteConcreteTexture();
             const contactShadowTex = createContactShadowTexture();
-            app.ar.sharedTextures = { lightSquareBump, darkSquareBump, walnutWoodTex, mahoganyWoodTex, matteConcreteTex, contactShadowTex };
+            app.ar.sharedTextures = { lightSquareBump, darkSquareBump, walnutWoodTex, mahoganyWoodTex, contactShadowTex };
 
             app.ar.sharedMats = createArenaMaterials(app.ar.sharedTextures);
             Object.entries(app.ar.sharedMats).forEach(([key, mat]) => {
@@ -3847,13 +3788,9 @@
                 }
 
                 const rootEl = getEl('arena-root');
-                if (weather === 'rain') {
-                    if (!app.ar.rainSystem) setupRainAR(); app.ar.rainSystem.visible = true; if(rootEl) rootEl.classList.add('is-raining');
-                    if (drops) { drops.style.transition = 'opacity 5s ease-in, transform 60s linear'; drops.style.opacity = '1'; drops.style.transform = 'scale(1.5)'; }
-                } else {
-                    if (app.ar.rainSystem) app.ar.rainSystem.visible = false; if(rootEl) rootEl.classList.remove('is-raining');
-                    if (drops) { drops.style.transition = 'opacity 1s ease-out'; drops.style.opacity = '0'; setTimeout(() => drops.style.transform = 'scale(1)', 1000); }
-                }
+                if (app.ar.rainSystem) app.ar.rainSystem.visible = false;
+                if (rootEl) rootEl.classList.remove('is-raining');
+                if (drops) { drops.style.opacity = '0'; }
                 requestShadowUpdate();
             }
         };
@@ -3930,9 +3867,10 @@
             initSharedARAssets();
             app.ar.game = new window.Chess(); app.ar.pieceMeshes = {}; app.ar.capturedMeshes = []; app.ar.currentLegalMoves = {}; app.ar.highlightedEnemyMeshes = []; app.ar.selectedSquare = null; app.ar.isAnimating = false;
             app.ar.scene = new THREE.Scene();
+            // Solid dark studio backdrop + subtle exponential vignette fog (never render blurry HDRI as background)
             app.ar.scene.background = new THREE.Color(0x111318);
-            // Soft volumetric-style architectural vignette fog
-            app.ar.scene.fog = new THREE.FogExp2(0x111318, 0.035);
+            app.ar.scene.fog = new THREE.FogExp2(0x111318, 0.032);
+            app.ar.scene.environmentIntensity = 0.45;
             app.ar.camera = new THREE.PerspectiveCamera(48, window.innerWidth / window.innerHeight, 0.1, 100);
             const _initScale = (window.innerWidth / window.innerHeight) < 0.85 ? Math.min(1.65, 0.88 / Math.max(0.45, window.innerWidth / window.innerHeight)) : 1;
             app.ar.camera.position.set(0, 0.62 * _initScale, 1.24 * _initScale);
@@ -3967,10 +3905,11 @@
             app.ar.composer.addPass(app.ar.fxaaPass);
             app.ar.pmremGenerator = new THREE.PMREMGenerator(app.ar.renderer); app.ar.pmremGenerator.compileEquirectangularShader();
             app.ar.studioEnvironment = app.ar.pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
-            const studioBackdrop = createArchitecturalStudioBackdropTexture();
-            app.ar.envCache['studio'] = { envMap: app.ar.studioEnvironment, background: studioBackdrop };
+            const studioBgColor = new THREE.Color(0x111318);
+            app.ar.envCache['studio'] = { envMap: app.ar.studioEnvironment, background: studioBgColor };
             app.ar.scene.environment = app.ar.studioEnvironment;
-            app.ar.scene.background = studioBackdrop;
+            app.ar.scene.environmentIntensity = 0.45;
+            app.ar.scene.background = studioBgColor;
 
             app.ar.lights = setupStudioLightingAR(app.ar.scene);
 
@@ -4053,10 +3992,11 @@
             if (app.ar.shadowPlane) app.ar.shadowPlane.visible = false;
 
             const cacheKey = (!url || url === 'studio') ? 'studio' : url;
-            app.ar.scene.fog = cacheKey === 'studio' ? new THREE.FogExp2(0x111318, 0.035) : null;
+            app.ar.scene.background = new THREE.Color(0x111318);
+            app.ar.scene.fog = new THREE.FogExp2(0x111318, 0.032);
+            app.ar.scene.environmentIntensity = 0.45;
             if (app.ar.envCache && app.ar.envCache[cacheKey]) {
                 const cached = app.ar.envCache[cacheKey];
-                app.ar.scene.background = cached.background;
                 app.ar.scene.environment = cached.envMap;
                 requestShadowUpdate();
                 app.updateGameStatusAR();
@@ -4070,12 +4010,14 @@
                 if (!isHDR) texture.colorSpace = THREE.SRGBColorSpace;
                 const pmremTarget = app.ar.pmremGenerator.fromEquirectangular(texture);
                 const envMap = pmremTarget.texture;
-                app.ar.envCache[cacheKey] = { envMap, background: texture, renderTarget: pmremTarget };
+                texture.dispose(); // Use HDRI solely for subtle piece reflections, never as blurry scene.background
+                app.ar.envCache[cacheKey] = { envMap, background: new THREE.Color(0x111318), renderTarget: pmremTarget };
                 if (app.ar.currentSceneUrl === url) {
-                    app.ar.scene.background = texture;
+                    app.ar.scene.background = new THREE.Color(0x111318);
                     app.ar.scene.environment = envMap;
+                    app.ar.scene.environmentIntensity = 0.45;
                     requestShadowUpdate();
-                    app.updateGameStatusAR("Location Secured");
+                    app.updateGameStatusAR();
                 }
             }, undefined, (err) => {
                 console.warn("Failed to load panorama. Using fallback.", err);
