@@ -2652,7 +2652,7 @@
         // ==========================================
         function templateArena() {
             return `
-                <div id="arena-root" class="absolute inset-0 z-0 overflow-hidden bg-black pointer-events-auto">
+                <div id="arena-root" class="absolute inset-0 z-0 overflow-hidden bg-[#1b202b] pointer-events-auto transition-colors duration-500">
                     <video id="ar-webcam-bg" autoplay playsinline muted class="absolute inset-0 w-full h-full object-cover z-0 hidden" style="transform: scaleX(-1);"></video>
                     <div id="ar-canvas-container" class="absolute inset-0 z-10 w-full h-full touch-none overflow-hidden"></div>
 
@@ -2848,11 +2848,26 @@
                                     <button type="button" data-cam-preset="cinematic" onclick="app.setCameraPreset('cinematic')" class="cam-preset-btn studio-cta-secondary px-2.5 py-2 text-[11px] text-center">Architectural</button>
                                 </div>
                                 <div class="pt-2.5 border-t border-white/[0.08] space-y-2">
-                                    <label class="block text-[10px] font-semibold uppercase tracking-[0.12em] text-neutral-500">Backdrop</label>
+                                    <label class="block text-[10px] font-semibold uppercase tracking-[0.12em] text-neutral-500">Studio Atmosphere</label>
+                                    <div class="grid grid-cols-2 gap-1.5">
+                                        <button type="button" data-studio-theme="slate_studio" onclick="app.setStudioTheme('slate_studio')" class="studio-theme-btn studio-cta-secondary px-2.5 py-2 text-[11px] flex items-center gap-2 border-[#d4af37]/50 text-[#d4af37] bg-[#d4af37]/15">
+                                            <span class="w-3 h-3 rounded-full bg-[#1b202b] border border-white/30 shrink-0"></span><span class="truncate">Slate Studio</span>
+                                        </button>
+                                        <button type="button" data-studio-theme="warm_espresso" onclick="app.setStudioTheme('warm_espresso')" class="studio-theme-btn studio-cta-secondary px-2.5 py-2 text-[11px] flex items-center gap-2">
+                                            <span class="w-3 h-3 rounded-full bg-[#281e19] border border-white/30 shrink-0"></span><span class="truncate">Warm Espresso</span>
+                                        </button>
+                                        <button type="button" data-studio-theme="emerald_salon" onclick="app.setStudioTheme('emerald_salon')" class="studio-theme-btn studio-cta-secondary px-2.5 py-2 text-[11px] flex items-center gap-2">
+                                            <span class="w-3 h-3 rounded-full bg-[#132922] border border-white/30 shrink-0"></span><span class="truncate">Emerald Salon</span>
+                                        </button>
+                                        <button type="button" data-studio-theme="midnight_indigo" onclick="app.setStudioTheme('midnight_indigo')" class="studio-theme-btn studio-cta-secondary px-2.5 py-2 text-[11px] flex items-center gap-2">
+                                            <span class="w-3 h-3 rounded-full bg-[#171b33] border border-white/30 shrink-0"></span><span class="truncate">Midnight Indigo</span>
+                                        </button>
+                                    </div>
+                                    <label class="block text-[10px] font-semibold uppercase tracking-[0.12em] text-neutral-500 pt-1">Reflection &amp; Lighting</label>
                                     <select id="location-select" onchange="app.changeLocation(this.value)" class="w-full bg-white/[0.05] border border-white/[0.09] rounded-[10px] px-2.5 py-2 text-xs font-medium text-neutral-100 outline-none focus:border-[#d4af37] cursor-pointer">
                                         <option value="studio" class="bg-[#111318] text-white" selected>Architectural Studio (Default)</option>
                                         <option value="webcam" class="bg-[#111318] text-white">Room Mapping (Webcam AR)</option>
-                                        <optgroup label="Outdoor HDRIs" class="bg-[#0b0d12] text-[#d4af37]">
+                                        <optgroup label="HDRI Reflection Lighting" class="bg-[#0b0d12] text-[#d4af37]">
                                             <option value="https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/greenwich_park_02_1k.hdr" class="bg-[#111318] text-white">Greenwich Park 02</option>
                                             <option value="https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/venice_sunset_1k.hdr" class="bg-[#111318] text-white">Venetian Sunset</option>
                                             <option value="https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/royal_esplanade_1k.hdr" class="bg-[#111318] text-white">The Grand Esplanade</option>
@@ -3745,28 +3760,110 @@
             app.ar.scene.add(app.ar.rainSystem);
         }
 
+        const STUDIO_THEMES = {
+            slate_studio: {
+                id: 'slate_studio', name: 'Slate Studio',
+                bg: 0x1b202b, fogDensity: 0.032, table: 0x2b303a, border: 0x222731,
+                lights: { key: [0xfff0d8, 2.85], spot: [0xfff6e8, 2.2], fill: [0x9ec5ff, 1.05], rim: [0x60a5fa, 1.6], ambient: [0xeae6df, 0.28] }
+            },
+            warm_espresso: {
+                id: 'warm_espresso', name: 'Warm Espresso',
+                bg: 0x281e19, fogDensity: 0.030, table: 0x3b2c23, border: 0x2b2019,
+                lights: { key: [0xffe4bd, 3.0], spot: [0xffedd5, 2.3], fill: [0xd4b59e, 0.95], rim: [0xf5c84c, 1.75], ambient: [0xf5e6d3, 0.30] }
+            },
+            emerald_salon: {
+                id: 'emerald_salon', name: 'Emerald Salon',
+                bg: 0x132922, fogDensity: 0.032, table: 0x1e3c33, border: 0x152c25,
+                lights: { key: [0xfff3d6, 2.95], spot: [0xfef9e7, 2.25], fill: [0x86efac, 0.85], rim: [0xd4af37, 1.8], ambient: [0xd1fae5, 0.28] }
+            },
+            midnight_indigo: {
+                id: 'midnight_indigo', name: 'Midnight Indigo',
+                bg: 0x171b33, fogDensity: 0.032, table: 0x262c4d, border: 0x1c213b,
+                lights: { key: [0xe0ecff, 2.8], spot: [0xf0f7ff, 2.2], fill: [0x818cf8, 1.1], rim: [0x38bdf8, 1.9], ambient: [0xc7d2fe, 0.28] }
+            }
+        };
+
+        app.syncStudioThemeUI = () => {
+            const active = app.ar.studioTheme || 'slate_studio';
+            document.querySelectorAll('.studio-theme-btn').forEach(btn => {
+                const match = btn.dataset.studioTheme === active;
+                btn.classList.toggle('border-[#d4af37]/50', match);
+                btn.classList.toggle('text-[#d4af37]', match);
+                btn.classList.toggle('bg-[#d4af37]/15', match);
+            });
+        };
+
+        app.applySceneBackgroundColor = (hexInt, fogDensity = 0.032) => {
+            if (!app.ar.scene) return;
+            if (app.ar.currentSceneUrl === 'webcam') return;
+            const col = new THREE.Color(hexInt);
+            app.ar.scene.background = col;
+            app.ar.scene.fog = new THREE.FogExp2(hexInt, fogDensity);
+            // Critical: clearAlpha MUST be 1 when not in webcam AR so alpha:true canvas does not turn scene.background transparent over CSS
+            if (app.ar.renderer) app.ar.renderer.setClearColor(hexInt, 1);
+            const rootEl = getEl('arena-root');
+            if (rootEl) rootEl.style.backgroundColor = `#${col.getHexString()}`;
+        };
+
+        app.setStudioTheme = (themeId = 'slate_studio') => {
+            const cfg = STUDIO_THEMES[themeId] || STUDIO_THEMES.slate_studio;
+            app.ar.studioTheme = cfg.id;
+            if (app.ar.currentSceneUrl === 'webcam') {
+                app.changeLocation('studio');
+                if (getEl('location-select')) getEl('location-select').value = 'studio';
+            }
+            app.applySceneBackgroundColor(cfg.bg, cfg.fogDensity);
+            if (app.ar.sharedMats) {
+                if (app.ar.sharedMats.tableTop) {
+                    app.ar.sharedMats.tableTop.color.setHex(cfg.table);
+                    app.ar.sharedMats.tableTop.userData.origColor = app.ar.sharedMats.tableTop.color.clone();
+                }
+                if (app.ar.sharedMats.tableBorder) {
+                    app.ar.sharedMats.tableBorder.color.setHex(cfg.border);
+                    app.ar.sharedMats.tableBorder.userData.origColor = app.ar.sharedMats.tableBorder.color.clone();
+                }
+            }
+            const L = app.ar.lights;
+            if (L && cfg.lights) {
+                L.key.color.setHex(cfg.lights.key[0]); L.key.intensity = cfg.lights.key[1];
+                if (L.spot) { L.spot.color.setHex(cfg.lights.spot[0]); L.spot.intensity = cfg.lights.spot[1]; }
+                L.fill.color.setHex(cfg.lights.fill[0]); L.fill.intensity = cfg.lights.fill[1];
+                L.rim.color.setHex(cfg.lights.rim[0]); L.rim.intensity = cfg.lights.rim[1];
+                L.ambient.color.setHex(cfg.lights.ambient[0]); L.ambient.intensity = cfg.lights.ambient[1];
+            }
+            if (getEl('time-select')) getEl('time-select').value = 'day';
+            if (app.ar.renderer) app.ar.renderer.toneMappingExposure = 1.15;
+            app.syncStudioThemeUI();
+            requestShadowUpdate();
+        };
+
         app.updateConditions = () => {
             const time = getEl('time-select')?.value || 'day'; const weather = getEl('weather-select')?.value || 'clear';
             const lights = app.ar.lights; const drops = getEl('rain-overlay');
+            const themeCfg = STUDIO_THEMES[app.ar.studioTheme || 'slate_studio'] || STUDIO_THEMES.slate_studio;
             if (lights) {
                 if (time === 'day') {
-                    lights.key.color.setHex(0xfff0d8); lights.key.intensity = 2.85; lights.key.position.set(3.2, 6.2, 3.0);
-                    lights.fill.color.setHex(0x9ec5ff); lights.fill.intensity = 1.05;
-                    lights.rim.color.setHex(0x60a5fa); lights.rim.intensity = 1.6;
-                    if (lights.spot) lights.spot.intensity = 2.2;
-                    lights.ambient.intensity = 0.28; if(app.ar.renderer) app.ar.renderer.toneMappingExposure = 1.15;
+                    lights.key.color.setHex(themeCfg.lights.key[0]); lights.key.intensity = themeCfg.lights.key[1]; lights.key.position.set(3.2, 6.2, 3.0);
+                    lights.fill.color.setHex(themeCfg.lights.fill[0]); lights.fill.intensity = themeCfg.lights.fill[1];
+                    lights.rim.color.setHex(themeCfg.lights.rim[0]); lights.rim.intensity = themeCfg.lights.rim[1];
+                    if (lights.spot) { lights.spot.color.setHex(themeCfg.lights.spot[0]); lights.spot.intensity = themeCfg.lights.spot[1]; }
+                    lights.ambient.color.setHex(themeCfg.lights.ambient[0]); lights.ambient.intensity = themeCfg.lights.ambient[1];
+                    if (app.ar.renderer) app.ar.renderer.toneMappingExposure = 1.15;
+                    app.applySceneBackgroundColor(themeCfg.bg, themeCfg.fogDensity);
                 } else if (time === 'sunset') {
                     lights.key.color.setHex(0xffa652); lights.key.intensity = 2.55; lights.key.position.set(5.5, 2.4, -3.5);
                     lights.fill.color.setHex(0x6b4c7a); lights.fill.intensity = 0.9;
                     lights.rim.color.setHex(0x60a5fa); lights.rim.intensity = 1.6;
                     if (lights.spot) lights.spot.intensity = 1.75;
-                    lights.ambient.intensity = 0.18; if(app.ar.renderer) app.ar.renderer.toneMappingExposure = 0.96;
+                    lights.ambient.intensity = 0.22; if (app.ar.renderer) app.ar.renderer.toneMappingExposure = 1.02;
+                    app.applySceneBackgroundColor(0x2b1e24, 0.032);
                 } else if (time === 'night') {
-                    lights.key.color.setHex(0x5a82b8); lights.key.intensity = 1.15; lights.key.position.set(2.4, 5.2, 2.2);
-                    lights.fill.color.setHex(0x1f304d); lights.fill.intensity = 0.42;
-                    lights.rim.color.setHex(0x60a5fa); lights.rim.intensity = 1.8;
-                    if (lights.spot) lights.spot.intensity = 1.45;
-                    lights.ambient.intensity = 0.14; if(app.ar.renderer) app.ar.renderer.toneMappingExposure = 0.78;
+                    lights.key.color.setHex(0x5a82b8); lights.key.intensity = 1.35; lights.key.position.set(2.4, 5.2, 2.2);
+                    lights.fill.color.setHex(0x1f304d); lights.fill.intensity = 0.48;
+                    lights.rim.color.setHex(0x60a5fa); lights.rim.intensity = 1.85;
+                    if (lights.spot) lights.spot.intensity = 1.55;
+                    lights.ambient.intensity = 0.16; if (app.ar.renderer) app.ar.renderer.toneMappingExposure = 0.88;
+                    app.applySceneBackgroundColor(0x0f1424, 0.034);
                 }
                 const isWet = (weather === 'rain'); const isOvercast = (weather === 'overcast' || weather === 'rain');
                 lights.key.castShadow = !isOvercast;
@@ -3886,7 +3983,7 @@
             const _initScale = (window.innerWidth / window.innerHeight) < 0.85 ? Math.min(1.65, 0.88 / Math.max(0.45, window.innerWidth / window.innerHeight)) : 1;
             app.ar.camera.position.set(0, 0.62 * _initScale, 1.24 * _initScale);
             app.ar.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
-            app.ar.renderer.setClearColor(0x000000, 0);
+            app.ar.renderer.setClearColor(0x1b202b, 1);
             const isDesktop = window.innerWidth > 1024;
             const dpr = getTargetDpr();
             app.ar.renderer.setPixelRatio(dpr);
@@ -3992,7 +4089,13 @@
             app.ar.currentSceneUrl = url; if (app.audio.isAmbientPlaying) app.audio.updateAmbientForScene(url);
             if (!app.ar.scene) return;
             if (url === 'webcam') {
-                app.startARCamera(); app.ar.scene.background = null; app.ar.scene.fog = null; app.ar.scene.environment = app.ar.studioEnvironment;
+                app.startARCamera();
+                app.ar.scene.background = null;
+                app.ar.scene.fog = null;
+                app.ar.scene.environment = app.ar.studioEnvironment;
+                if (app.ar.renderer) app.ar.renderer.setClearColor(0x000000, 0);
+                const rootEl = getEl('arena-root');
+                if (rootEl) rootEl.style.backgroundColor = 'transparent';
                 if (app.ar.tableGroup) app.ar.tableGroup.visible = false;
                 if (app.ar.shadowPlane) app.ar.shadowPlane.visible = true;
                 requestShadowUpdate();
@@ -4003,10 +4106,12 @@
             if (app.ar.shadowPlane) app.ar.shadowPlane.visible = false;
 
             const cacheKey = (!url || url === 'studio') ? 'studio' : url;
+            const activeTheme = STUDIO_THEMES[app.ar.studioTheme || 'slate_studio'] || STUDIO_THEMES.slate_studio;
             if (!app.ar.scene.background) {
-                app.ar.scene.background = new THREE.Color(0x1b202b);
+                app.applySceneBackgroundColor(activeTheme.bg, activeTheme.fogDensity);
+            } else if (app.ar.renderer) {
+                app.ar.renderer.setClearAlpha(1);
             }
-            app.ar.scene.fog = new THREE.FogExp2(0x1b202b, 0.032);
             app.ar.scene.environmentIntensity = 0.45;
             if (app.ar.envCache && app.ar.envCache[cacheKey]) {
                 const cached = app.ar.envCache[cacheKey];
@@ -5045,7 +5150,7 @@
                 target.classList.add('is-open');
                 const btn = getEl(`dock-btn-${name}`);
                 if (btn && name !== 'play') btn.classList.add('is-active');
-                if (name === 'camera') app.syncCameraPresetUI();
+                if (name === 'camera') { app.syncCameraPresetUI(); app.syncStudioThemeUI(); }
                 renderIcons();
             }
         };
