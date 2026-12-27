@@ -71,6 +71,7 @@ def _create_guest_player(client: TestClient, name: str, ranked: bool = False, pr
             "status": "Ready to play",
             "baseLocation": "Test City",
             "isOnline": True,
+            "ageConfirmed": True,
             "coords": {"lat": 43.546, "lng": -80.243},
         },
     )
@@ -204,19 +205,11 @@ def test_guest_token_and_auth_enforcement(client):
     assert snoop.status_code == 403
 
 
-def test_incognito_requires_pro_and_hides_player(client):
+def test_hide_from_map_is_free_and_hides_player(client):
     uid_a, tok_a = _create_guest_player(client, "Alice", pro=False)
-    uid_b, tok_b = _create_guest_player(client, "Bob", pro=True)
+    uid_b, tok_b = _create_guest_player(client, "Bob", pro=False)
 
-    # Non-PRO user cannot enable incognito
-    denied = client.patch(
-        f"/api/players/{uid_a}",
-        headers=_auth_header(tok_a),
-        json={"isIncognito": True},
-    )
-    assert denied.status_code == 403
-
-    # PRO user can enable incognito
+    # Non-PRO user CAN enable hide-from-map (free for everyone)
     ok = client.patch(
         f"/api/players/{uid_b}",
         headers=_auth_header(tok_b),
@@ -224,11 +217,11 @@ def test_incognito_requires_pro_and_hides_player(client):
     )
     assert ok.status_code == 200
 
-    # Alice cannot see incognito Bob in /api/players
+    # Alice cannot see hidden Bob in /api/players
     list_for_alice = client.get("/api/players", headers=_auth_header(tok_a)).json()
     assert all(p["id"] != uid_b for p in list_for_alice)
 
-    # Bob still sees himself
+    # Bob still sees himself (with no coords broadcast)
     list_for_bob = client.get("/api/players", headers=_auth_header(tok_b)).json()
     assert any(p["id"] == uid_b for p in list_for_bob)
 
@@ -715,6 +708,283 @@ def test_websocket_authentication(client):
     with client.websocket_connect(f"/ws/{uid_a}?token={tok_a}") as ws:
         ws.send_json({"type": "GPS_PING", "coords": {"lat": 43.55, "lng": -80.25}})
 
-    # After disconnect, player is marked offline
+    # After disconnect, player is marked offline and stored coordinates are cleared
     after = client.get(f"/api/players/{uid_a}").json()
     assert after["isOnline"] is False
+    assert after["coords"] is None
+
+
+# ==========================================
+# 7. PHASE 1: SAFETY, PRIVACY, BLOCKS, BOTS & MODERATION
+# ==========================================
+def test_approximate_coordinates_never_exact_rest_and_websocket(client):
+    exact_lat, exact_lng = 43.546123, -80.243987
+    uid_a, tok_a = _create_guest_player(client, "GeoAlice")
+    uid_b, tok_b = _create_guest_player(client, "GeoBob")
+
+    res = client.patch(
+        f"/api/players/{uid_a}",
+        headers=_auth_header(tok_a),
+        json={"isOnline": True, "coords": {"lat": exact_lat, "lng": exact_lng}},
+    )
+    assert res.status_code == 200
+    coords_patch = res.json()["player"]["coords"]
+    assert coords_patch is not None
+    assert (coords_patch["lat"], coords_patch["lng"]) != (round(exact_lat, 4), round(exact_lng, 4))
+    assert abs(coords_patch["lat"] - exact_lat) <= 0.02
+    assert abs(coords_patch["lng"] - exact_lng) <= 0.02
+
+    # Stable across refreshes (no jitter)
+    coords_get = client.get(f"/api/players/{uid_a}", headers=_auth_header(tok_b)).json()["coords"]
+    assert coords_get == coords_patch
+
+    # Never exact in /api/players list or /api/admin/players
+    for p in client.get("/api/players", headers=_auth_header(tok_b)).json():
+        if p["id"] == uid_a:
+            assert p["coords"] == coords_patch
+    admin_players = client.get(
+        "/api/admin/players", headers=_basic_auth_header("admin", "test-admin-password")
+    ).json()
+    for p in admin_players:
+        if p["id"] == uid_a:
+            assert p["coords"] == coords_patch
+
+    # Never exact in WebSocket RADAR_UPDATE payload
+    with client.websocket_connect(f"/ws/{uid_b}?token={tok_b}") as ws_b:
+        with client.websocket_connect(f"/ws/{uid_a}?token={tok_a}") as ws_a:
+            ws_a.send_json({"type": "GPS_PING", "coords": {"lat": exact_lat, "lng": exact_lng}})
+            ws_msg = ws_b.receive_json()
+            assert ws_msg["type"] == "RADAR_UPDATE"
+            ws_coords = ws_msg["data"]["coords"]
+            assert ws_coords is not None
+            assert (ws_coords["lat"], ws_coords["lng"]) != (round(exact_lat, 4), round(exact_lng, 4))
+            assert ws_coords == coords_patch
+
+    # Going offline clears stored coordinates on the server
+    client.patch(f"/api/players/{uid_a}", headers=_auth_header(tok_a), json={"isOnline": False})
+    db = main.SessionLocal()
+    try:
+        row = db.query(main.DBPlayer).filter(main.DBPlayer.id == uid_a).first()
+        assert row.lat is None and row.lng is None
+    finally:
+        db.close()
+
+
+def test_blocks_enforce_mutual_invisibility_and_matchmaking(client):
+    main.matchmaking_queue.clear()
+    uid_a, tok_a = _create_guest_player(client, "BlockAlice")
+    uid_b, tok_b = _create_guest_player(client, "BlockBob")
+
+    # Alice blocks Bob
+    blk = client.post(f"/api/blocks/{uid_b}", headers=_auth_header(tok_a))
+    assert blk.status_code == 200
+    assert any(b["userId"] == uid_b for b in client.get("/api/blocks", headers=_auth_header(tok_a)).json())
+
+    # Mutual invisibility on /api/players and /api/players/{id}
+    assert all(p["id"] != uid_b for p in client.get("/api/players", headers=_auth_header(tok_a)).json())
+    assert all(p["id"] != uid_a for p in client.get("/api/players", headers=_auth_header(tok_b)).json())
+    assert client.get(f"/api/players/{uid_a}", headers=_auth_header(tok_b)).status_code == 404
+
+    # Cannot challenge each other
+    ch = client.post(
+        "/api/messages",
+        headers=_auth_header(tok_b),
+        json={"senderId": uid_b, "recipientId": uid_a, "senderName": "BlockBob", "recipientName": "BlockAlice"},
+    )
+    assert ch.status_code == 403
+
+    # Never paired by matchmaking
+    assert client.post("/api/matchmaking/join", headers=_auth_header(tok_a)).json()["status"] == "searching"
+    assert client.post("/api/matchmaking/join", headers=_auth_header(tok_b)).json()["status"] == "searching"
+
+    # Unblocking restores visibility
+    assert client.delete(f"/api/blocks/{uid_b}", headers=_auth_header(tok_a)).status_code == 200
+    assert any(p["id"] == uid_b for p in client.get("/api/players", headers=_auth_header(tok_a)).json())
+
+
+def test_bots_disabled_in_production_and_labeled_in_dev(client, monkeypatch):
+    admin_hdr = _basic_auth_header("admin", "test-admin-password")
+    # Disabled in production
+    monkeypatch.setattr(main, "ENV", "production")
+    blocked_prod = client.post("/api/admin/spawn_bots", headers=admin_hdr)
+    assert blocked_prod.status_code == 403
+
+    # Allowed in dev, clearly labelled as bot (never chesscom)
+    monkeypatch.setattr(main, "ENV", "development")
+    ok_dev = client.post("/api/admin/spawn_bots", headers=admin_hdr)
+    assert ok_dev.status_code == 200
+    players = client.get("/api/players").json()
+    bots = [p for p in players if p["id"].startswith("bot_")]
+    assert len(bots) == 5
+    for b in bots:
+        assert b["isBot"] is True
+        assert b["platform"] == "bot"
+
+
+def test_age_gate_legal_pages_moderation_and_report_actions(client):
+    # Age gate enforced on new player creation
+    g = client.post("/api/auth/guest").json()
+    no_age = client.post(
+        "/api/players",
+        headers=_auth_header(g["token"]),
+        json={"id": g["uid"], "name": "TooYoung", "ageConfirmed": False},
+    )
+    assert no_age.status_code == 400
+    assert "years old" in no_age.json()["detail"]
+
+    # Legal pages exist and carry draft banner
+    for path in ("/terms", "/privacy", "/safety"):
+        page = client.get(path)
+        assert page.status_code == 200
+        assert "DRAFT" in page.text
+
+    # Profanity filter on profile and chat
+    bad_profile = client.post(
+        "/api/players",
+        headers=_auth_header(g["token"]),
+        json={"id": g["uid"], "name": "fuck this", "ageConfirmed": True},
+    )
+    assert bad_profile.status_code == 400
+
+    uid_a, tok_a = _create_guest_player(client, "ModAlice")
+    uid_b, tok_b = _create_guest_player(client, "ModBob")
+    m_id = client.post(
+        "/api/messages",
+        headers=_auth_header(tok_a),
+        json={"senderId": uid_a, "recipientId": uid_b, "senderName": "ModAlice", "recipientName": "ModBob"},
+    ).json()["messageId"]
+    client.patch(f"/api/messages/{m_id}", headers=_auth_header(tok_b), json={"status": "accepted"})
+    bad_chat = client.post(
+        f"/api/messages/{m_id}/chat",
+        headers=_auth_header(tok_a),
+        json={"senderId": uid_a, "text": "you are shit"},
+    )
+    assert bad_chat.status_code == 400
+
+    # Report -> admin warn -> admin ban
+    rep = client.post(
+        "/api/report",
+        headers=_auth_header(tok_a),
+        json={"reporterId": uid_a, "reportedUserId": uid_b, "reason": "harassment", "details": "Rude in chat"},
+    )
+    assert rep.status_code == 200
+    db = main.SessionLocal()
+    try:
+        report_id = db.query(main.DBReport).order_by(main.DBReport.id.desc()).first().id
+    finally:
+        db.close()
+
+    admin_hdr = _basic_auth_header("admin", "test-admin-password")
+    warn_res = client.post(f"/api/admin/reports/{report_id}/action", headers=admin_hdr, json={"action": "warn"})
+    assert warn_res.status_code == 200 and warn_res.json()["reportStatus"] == "warned"
+    ban_res = client.post(f"/api/admin/reports/{report_id}/action", headers=admin_hdr, json={"action": "ban"})
+    assert ban_res.status_code == 200 and ban_res.json()["reportStatus"] == "banned"
+
+    # Banned user cannot update profile or appear to others
+    assert client.patch(f"/api/players/{uid_b}", headers=_auth_header(tok_b), json={"status": "back"}).status_code == 403
+    assert all(p["id"] != uid_b for p in client.get("/api/players", headers=_auth_header(tok_a)).json())
+
+
+# ==========================================
+# 8. PHASE 2: HONESTY, FREE RANKED, TIERS & STRIPE WEBHOOK
+# ==========================================
+def test_allow_free_beta_defaults_to_false():
+    src = (Path(__file__).resolve().parent / "main.py").read_text(encoding="utf-8")
+    assert 'os.getenv("ALLOW_FREE_BETA", "false")' in src
+
+
+def test_ranked_play_and_leaderboards_free_without_purchase(client, monkeypatch):
+    monkeypatch.setattr(main, "ALLOW_FREE_BETA", False)
+    uid_w, tok_w = _create_guest_player(client, "FreeRankW")
+    uid_b, tok_b = _create_guest_player(client, "FreeRankB")
+
+    # Both players immediately have ranked enabled without purchasing anything
+    p_w = client.get(f"/api/players/{uid_w}", headers=_auth_header(tok_w)).json()
+    p_b = client.get(f"/api/players/{uid_b}", headers=_auth_header(tok_b)).json()
+    assert p_w["hasRanked"] is True and p_b["hasRanked"] is True
+    assert p_w["tier"] == "free" and p_w["isPremium"] is False
+
+    # Completing a match updates ELO without any paid upgrade
+    m_id = client.post(
+        "/api/messages",
+        headers=_auth_header(tok_w),
+        json={"senderId": uid_w, "recipientId": uid_b, "senderName": "FreeRankW", "recipientName": "FreeRankB"},
+    ).json()["messageId"]
+    client.patch(f"/api/messages/{m_id}", headers=_auth_header(tok_b), json={"status": "accepted"})
+    comp = client.patch(
+        f"/api/messages/{m_id}",
+        headers=_auth_header(tok_w),
+        json={"status": "completed", "winnerId": uid_w, "reason": "Checkmate"},
+    )
+    assert comp.status_code == 200
+    assert comp.json()["eloDelta"]["delta"] == 16
+
+
+def test_tiers_change_only_via_verified_stripe_webhook(client, monkeypatch):
+    import hashlib
+    import hmac
+    import json
+    import time
+
+    monkeypatch.setattr(main, "ALLOW_FREE_BETA", False)
+    monkeypatch.setattr(main, "STRIPE_WEBHOOK_SECRET", "whsec_test_secret_123")
+    monkeypatch.setattr(main, "STRIPE_PRICE_PRO", "price_pro_test")
+    monkeypatch.setattr(main, "STRIPE_PRICE_ORGANIZER", "price_org_test")
+
+    uid, tok = _create_guest_player(client, "BillingPlayer")
+
+    # Direct client self-upgrade is rejected with 402 when ALLOW_FREE_BETA=False
+    denied = client.post(f"/api/players/{uid}/upgrade", headers=_auth_header(tok), json={"tier": "pro"})
+    assert denied.status_code == 402
+
+    # Forged / invalid Stripe signature is rejected with 400
+    event_grant = {
+        "type": "checkout.session.completed",
+        "data": {
+            "object": {
+                "client_reference_id": uid,
+                "customer": "cus_test_123",
+                "subscription": "sub_test_123",
+                "metadata": {"user_id": uid, "tier": "organizer"},
+            }
+        },
+    }
+    raw_grant = json.dumps(event_grant).encode("utf-8")
+    bad_sig = client.post(
+        "/api/billing/webhook",
+        content=raw_grant,
+        headers={"Stripe-Signature": "t=12345,v1=deadbeef", "Content-Type": "application/json"},
+    )
+    assert bad_sig.status_code == 400
+    assert client.get(f"/api/players/{uid}", headers=_auth_header(tok)).json()["tier"] == "free"
+
+    # Valid signed webhook grants organizer tier
+    ts = str(int(time.time()))
+    sig = hmac.new(b"whsec_test_secret_123", f"{ts}.".encode("utf-8") + raw_grant, hashlib.sha256).hexdigest()
+    ok_grant = client.post(
+        "/api/billing/webhook",
+        content=raw_grant,
+        headers={"Stripe-Signature": f"t={ts},v1={sig}", "Content-Type": "application/json"},
+    )
+    assert ok_grant.status_code == 200
+    after_grant = client.get(f"/api/players/{uid}", headers=_auth_header(tok)).json()
+    assert after_grant["tier"] == "organizer"
+    assert after_grant["isPremium"] is True
+    assert after_grant["isOrganizer"] is True
+
+    # Valid signed subscription.deleted webhook revokes tier back to free
+    event_cancel = {
+        "type": "customer.subscription.deleted",
+        "data": {"object": {"id": "sub_test_123", "customer": "cus_test_123", "status": "canceled"}},
+    }
+    raw_cancel = json.dumps(event_cancel).encode("utf-8")
+    sig_cancel = hmac.new(b"whsec_test_secret_123", f"{ts}.".encode("utf-8") + raw_cancel, hashlib.sha256).hexdigest()
+    ok_cancel = client.post(
+        "/api/billing/webhook",
+        content=raw_cancel,
+        headers={"Stripe-Signature": f"t={ts},v1={sig_cancel}", "Content-Type": "application/json"},
+    )
+    assert ok_cancel.status_code == 200
+    after_cancel = client.get(f"/api/players/{uid}", headers=_auth_header(tok)).json()
+    assert after_cancel["tier"] == "free"
+    assert after_cancel["isPremium"] is False

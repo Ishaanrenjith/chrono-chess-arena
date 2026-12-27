@@ -4,6 +4,8 @@
 # ==============================================================================
 
 import asyncio
+import hashlib
+import hmac
 import html
 import importlib.util
 import json
@@ -13,6 +15,7 @@ import os
 import random
 import re
 import secrets
+import struct
 import time
 import urllib.parse
 import uuid
@@ -70,11 +73,88 @@ START_TIME = time.time()
 # ==========================================
 # 1. CONFIGURATION (ENVIRONMENT-DRIVEN)
 # ==========================================
-APP_VERSION = "10.0"
+APP_VERSION = "11.0"
+APP_NAME = os.getenv("APP_NAME", "Chrono Chess").strip() or "Chrono Chess"
 ENV = os.getenv("ENV", "development").strip().lower()
 FIREBASE_PROJECT_ID = os.getenv("FIREBASE_PROJECT_ID", "chrono-chess")
-ALLOW_FREE_BETA = os.getenv("ALLOW_FREE_BETA", "true").lower() == "true"
+ALLOW_FREE_BETA = os.getenv("ALLOW_FREE_BETA", "false").lower() == "true"
 MAX_CHAT_LOGS = int(os.getenv("MAX_CHAT_LOGS", "2000"))
+MIN_AGE = int(os.getenv("MIN_AGE", "13"))
+LOCATION_EXPIRY_MINUTES = int(os.getenv("LOCATION_EXPIRY_MINUTES", "60"))
+
+# Stripe Billing Configuration (only verified webhooks may grant/revoke tiers)
+STRIPE_SECRET_KEY = os.getenv("STRIPE_SECRET_KEY", "").strip()
+STRIPE_WEBHOOK_SECRET = os.getenv("STRIPE_WEBHOOK_SECRET", "").strip()
+STRIPE_PRICE_PRO = os.getenv("STRIPE_PRICE_PRO", "").strip()
+STRIPE_PRICE_ORGANIZER = os.getenv("STRIPE_PRICE_ORGANIZER", "").strip()
+PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/")
+
+# Central single-source-of-truth tier definitions (only lists features currently built and working)
+TIERS_CONFIG = {
+    "free": {
+        "id": "free",
+        "name": "Free",
+        "priceLabel": "$0",
+        "features": [
+            "3D online & AI chess play",
+            "Free Ranked ELO & leaderboards",
+            "Approximate-area Radar (~1 km privacy)",
+            "Hide me from the map (always free)",
+            "Real-time chat, Quick Chat & rematches",
+            "Block & report safety tools",
+        ],
+    },
+    "pro": {
+        "id": "pro",
+        "name": "Pro",
+        "priceLabel": "$4.99/mo",
+        "features": [
+            "Everything in Free",
+            "Pro supporter badge",
+        ],
+    },
+    "organizer": {
+        "id": "organizer",
+        "name": "Organizer",
+        "priceLabel": "$19.99/mo",
+        "features": [
+            "Everything in Pro",
+            "Community organizer supporter tier",
+        ],
+    },
+}
+
+_DEFAULT_BLOCKED_WORDS = {
+    "fuck", "fucking", "shit", "bitch", "asshole", "cunt", "bastard",
+    "nigger", "nigga", "faggot", "fag", "retard", "kike", "spic", "chink", "whore", "slut",
+}
+
+
+def _get_blocked_words() -> set:
+    extra = os.getenv("PROFANITY_WORDS", "")
+    words = set(_DEFAULT_BLOCKED_WORDS)
+    for w in extra.split(","):
+        cleaned = w.strip().lower()
+        if cleaned:
+            words.add(cleaned)
+    return words
+
+
+def contains_prohibited_language(text_val: Optional[str]) -> bool:
+    if not text_val:
+        return False
+    lowered = text_val.lower()
+    tokens = re.findall(r"[a-z0-9]+", lowered)
+    blocked = _get_blocked_words()
+    return any(tok in blocked for tok in tokens)
+
+
+def enforce_clean_text(text_val: Optional[str], field_name: str = "Message") -> None:
+    if contains_prohibited_language(text_val):
+        raise HTTPException(
+            status_code=400,
+            detail=f"{field_name} contains prohibited language. Please keep conversations respectful.",
+        )
 
 
 def normalize_database_url(url: str) -> str:
@@ -173,7 +253,7 @@ if not ADMIN_PASSWORD:
     )
 ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "")
 
-app = FastAPI(title="Chrono Chess API", version=APP_VERSION)
+app = FastAPI(title=f"{APP_NAME} API", version=APP_VERSION)
 
 app.add_middleware(
     CORSMiddleware,
@@ -258,9 +338,18 @@ class DBPlayer(Base):
     elo = Column(Integer, default=1200)
     platform = Column(String(50), default="local")
     linkedUsername = Column(String(255), default="none")
-    hasRanked = Column(Boolean, default=False)
+    hasRanked = Column(Boolean, default=True)
     isPremium = Column(Boolean, default=False)
+    tier = Column(String(50), default="free")
+    stripeCustomerId = Column(String(255), nullable=True)
+    stripeSubscriptionId = Column(String(255), nullable=True)
     isIncognito = Column(Boolean, default=False)
+    isBot = Column(Boolean, default=False)
+    isBanned = Column(Boolean, default=False)
+    warnings = Column(Integer, default=0)
+    ageConfirmed = Column(Boolean, default=False)
+    ageConfirmedAt = Column(Float, nullable=True)
+    locationUpdatedAt = Column(Float, nullable=True)
     updatedAt = Column(Float, default=_now)
 
 
@@ -308,7 +397,18 @@ class DBReport(Base):
     reportedUserId = Column(String(255))
     reason = Column(String(255))
     details = Column(String(2000))
+    status = Column(String(50), default="open")
+    adminAction = Column(String(100), nullable=True)
+    resolvedAt = Column(Float, nullable=True)
     timestamp = Column(Float, default=_now)
+
+
+class DBBlock(Base):
+    __tablename__ = "blocks"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    blockerId = Column(String(255), index=True)
+    blockedId = Column(String(255), index=True)
+    createdAt = Column(Float, default=_now)
 
 
 # Create tables & run safe additive migrations
@@ -328,7 +428,19 @@ _MIGRATIONS = [
     "ALTER TABLE players ADD COLUMN updatedAt FLOAT",
     f"ALTER TABLE players ADD COLUMN hasRanked BOOLEAN DEFAULT {_BOOL_FALSE}",
     f"ALTER TABLE players ADD COLUMN isPremium BOOLEAN DEFAULT {_BOOL_FALSE}",
+    "ALTER TABLE players ADD COLUMN tier VARCHAR(50) DEFAULT 'free'",
+    "ALTER TABLE players ADD COLUMN stripeCustomerId VARCHAR(255)",
+    "ALTER TABLE players ADD COLUMN stripeSubscriptionId VARCHAR(255)",
     f"ALTER TABLE players ADD COLUMN isIncognito BOOLEAN DEFAULT {_BOOL_FALSE}",
+    f"ALTER TABLE players ADD COLUMN isBot BOOLEAN DEFAULT {_BOOL_FALSE}",
+    f"ALTER TABLE players ADD COLUMN isBanned BOOLEAN DEFAULT {_BOOL_FALSE}",
+    "ALTER TABLE players ADD COLUMN warnings INTEGER DEFAULT 0",
+    f"ALTER TABLE players ADD COLUMN ageConfirmed BOOLEAN DEFAULT {_BOOL_FALSE}",
+    "ALTER TABLE players ADD COLUMN ageConfirmedAt FLOAT",
+    "ALTER TABLE players ADD COLUMN locationUpdatedAt FLOAT",
+    "ALTER TABLE reports ADD COLUMN status VARCHAR(50) DEFAULT 'open'",
+    "ALTER TABLE reports ADD COLUMN adminAction VARCHAR(100)",
+    "ALTER TABLE reports ADD COLUMN resolvedAt FLOAT",
     "ALTER TABLE market_items ADD COLUMN imageUrl TEXT",
     "ALTER TABLE market_items ADD COLUMN views INTEGER DEFAULT 0",
     "ALTER TABLE market_items ADD COLUMN interactions INTEGER DEFAULT 0",
@@ -659,6 +771,7 @@ class PlayerCreate(BaseModel):
     coords: Optional[Coordinates] = None
     isOnline: Optional[bool] = False
     isIncognito: Optional[bool] = False
+    ageConfirmed: bool = False
 
     @field_validator("avatar")
     @classmethod
@@ -722,12 +835,22 @@ class ReportModel(BaseModel):
     details: str = Field("", max_length=2000)
 
 
+class ReportActionRequest(BaseModel):
+    action: str = Field(..., pattern="^(dismiss|warn|ban)$")
+
+
 class BroadcastModel(BaseModel):
     message: str = Field(..., min_length=1, max_length=500)
 
 
 class UpgradeRequest(BaseModel):
-    tier: str = Field(..., pattern="^(pro|ranked)$")
+    tier: str = Field(..., pattern="^(pro|ranked|organizer)$")
+
+
+class CheckoutRequest(BaseModel):
+    tier: str = Field(..., pattern="^(pro|organizer)$")
+    successUrl: Optional[str] = None
+    cancelUrl: Optional[str] = None
 
 
 # ==========================================
@@ -765,14 +888,15 @@ class ConnectionManager:
             except Exception:
                 pass
 
-    async def broadcast_radar_update(self, player_data: dict):
-        # Never leak incognito user presence to other users
-        if player_data.get("isIncognito"):
-            payload = {"type": "RADAR_UPDATE", "data": {"id": player_data.get("id"), "isOnline": False}}
+    async def broadcast_radar_update(self, player_data: dict, exclude_uids: Optional[set] = None):
+        # Never leak incognito user presence or exact coordinates to other users
+        if player_data.get("isIncognito") or player_data.get("isBanned"):
+            payload = {"type": "RADAR_UPDATE", "data": {"id": player_data.get("id"), "isOnline": False, "coords": None}}
         else:
             payload = {"type": "RADAR_UPDATE", "data": player_data}
+        blocked = exclude_uids or set()
         for uid, connection in list(self.active_connections.items()):
-            if uid != player_data.get("id"):
+            if uid != player_data.get("id") and uid not in blocked:
                 try:
                     await connection.send_json(payload)
                 except Exception:
@@ -805,7 +929,107 @@ def _haversine_miles(lat1: float, lng1: float, lat2: float, lng2: float) -> floa
     return r_miles * 2 * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
 
 
+def approximate_coords(user_id: str, lat: Optional[float], lng: Optional[float]) -> Optional[Dict[str, float]]:
+    """Snap coordinates to a ~1 km grid plus a stable HMAC-derived per-user offset.
+    Exact user coordinates are NEVER sent to any client, WebSocket, or admin view."""
+    if lat is None or lng is None:
+        return None
+    # ~1 km grid step in degrees (~0.009 deg lat; scaled by cos(lat) for lng)
+    lat_step = 0.009
+    cos_lat = max(0.2, math.cos(math.radians(lat)))
+    lng_step = 0.009 / cos_lat
+
+    grid_lat = round(lat / lat_step) * lat_step
+    grid_lng = round(lng / lng_step) * lng_step
+
+    digest = hmac.new(
+        SECRET_KEY.encode("utf-8"),
+        f"approx-loc:{user_id}".encode("utf-8"),
+        hashlib.sha256,
+    ).digest()
+    u1, u2 = struct.unpack(">II", digest[:8])
+    # Deterministic offset within [-0.45, +0.45] of one ~1km cell, avoiding zero offset
+    f1 = (u1 / 0xFFFFFFFF) * 0.9 - 0.45
+    f2 = (u2 / 0xFFFFFFFF) * 0.9 - 0.45
+    if abs(f1) < 0.08:
+        f1 = 0.12 if f1 >= 0 else -0.12
+    if abs(f2) < 0.08:
+        f2 = 0.12 if f2 >= 0 else -0.12
+
+    approx_lat = max(-89.9, min(89.9, grid_lat + f1 * lat_step))
+    approx_lng = max(-179.9, min(179.9, grid_lng + f2 * lng_step))
+    # Guarantee approximated coordinates never equal the exact input coordinates
+    if abs(approx_lat - lat) < 0.0005 and abs(approx_lng - lng) < 0.0005:
+        approx_lat = max(-89.9, min(89.9, approx_lat + 0.0025))
+        approx_lng = max(-179.9, min(179.9, approx_lng + 0.0025))
+    return {"lat": round(approx_lat, 4), "lng": round(approx_lng, 4)}
+
+
+def _get_blocked_peer_ids(db: Session, user_id: Optional[str]) -> set:
+    if not user_id:
+        return set()
+    rows = (
+        db.query(DBBlock)
+        .filter(or_(DBBlock.blockerId == user_id, DBBlock.blockedId == user_id))
+        .all()
+    )
+    peers = set()
+    for r in rows:
+        peers.add(r.blockedId if r.blockerId == user_id else r.blockerId)
+    return peers
+
+
+def _is_blocked_between(db: Session, uid_a: str, uid_b: str) -> bool:
+    if not uid_a or not uid_b or uid_a == uid_b:
+        return False
+    found = (
+        db.query(DBBlock)
+        .filter(
+            or_(
+                and_(DBBlock.blockerId == uid_a, DBBlock.blockedId == uid_b),
+                and_(DBBlock.blockerId == uid_b, DBBlock.blockedId == uid_a),
+            )
+        )
+        .first()
+    )
+    return found is not None
+
+
+def _purge_stale_locations(db: Session) -> None:
+    """Clear stored coordinates and online status after LOCATION_EXPIRY_MINUTES of inactivity."""
+    if LOCATION_EXPIRY_MINUTES <= 0:
+        return
+    cutoff = time.time() - (LOCATION_EXPIRY_MINUTES * 60)
+    stale_players = (
+        db.query(DBPlayer)
+        .filter(
+            or_(DBPlayer.lat.isnot(None), DBPlayer.lng.isnot(None)),
+            DBPlayer.updatedAt < cutoff,
+        )
+        .all()
+    )
+    if stale_players:
+        for p in stale_players:
+            p.lat = None
+            p.lng = None
+            p.locationUpdatedAt = None
+            if not getattr(p, "isBot", False):
+                p.isOnline = False
+        db.commit()
+
+
+def _effective_tier(p: DBPlayer) -> str:
+    stored = (getattr(p, "tier", None) or ("pro" if getattr(p, "isPremium", False) else "free")).lower()
+    if stored in ("organizer", "pro"):
+        return stored
+    if ALLOW_FREE_BETA:
+        return "pro"
+    return "free"
+
+
 def format_player(p: DBPlayer) -> dict:
+    approx = approximate_coords(p.id, p.lat, p.lng) if p.isOnline and not getattr(p, "isIncognito", False) else None
+    eff_tier = _effective_tier(p)
     return {
         "id": p.id,
         "name": p.name or "Player",
@@ -814,17 +1038,24 @@ def format_player(p: DBPlayer) -> dict:
         "status": p.status or "Looking for a game!",
         "about": p.about or "",
         "baseLocation": p.baseLocation or "Local Area",
-        "isOnline": bool(p.isOnline),
-        "coords": {"lat": p.lat, "lng": p.lng} if p.lat is not None and p.lng is not None else None,
+        "isOnline": bool(p.isOnline) and not bool(getattr(p, "isBanned", False)),
+        "coords": approx,
         "wins": p.wins or 0,
         "losses": getattr(p, "losses", 0) or 0,
         "elo": p.elo if p.elo is not None else 1200,
-        "platform": p.platform or "local",
+        "platform": "bot" if getattr(p, "isBot", False) else (p.platform or "local"),
         "linkedUsername": p.linkedUsername or "none",
         "updatedAt": p.updatedAt or 0,
-        "hasRanked": bool(getattr(p, "hasRanked", False)),
-        "isPremium": bool(getattr(p, "isPremium", False)),
+        "hasRanked": not bool(getattr(p, "isBot", False)),
+        "tier": eff_tier,
+        "isPremium": eff_tier in ("pro", "organizer"),
+        "isOrganizer": eff_tier == "organizer",
         "isIncognito": bool(getattr(p, "isIncognito", False)),
+        "isBot": bool(getattr(p, "isBot", False)),
+        "isBanned": bool(getattr(p, "isBanned", False)),
+        "warnings": getattr(p, "warnings", 0) or 0,
+        "ageConfirmed": bool(getattr(p, "ageConfirmed", False)),
+        "hasBillingCustomer": bool(getattr(p, "stripeCustomerId", None)),
     }
 
 
@@ -895,6 +1126,133 @@ async def serve_frontend():
     return JSONResponse({"status": "Chrono Chess API Active", "version": APP_VERSION})
 
 
+@app.get("/api/config")
+async def get_public_config():
+    return {
+        "appName": APP_NAME,
+        "version": APP_VERSION,
+        "env": ENV,
+        "minAge": MIN_AGE,
+        "allowFreeBeta": ALLOW_FREE_BETA,
+        "locationExpiryMinutes": LOCATION_EXPIRY_MINUTES,
+        "billingEnabled": bool(STRIPE_SECRET_KEY),
+        "tiers": TIERS_CONFIG,
+    }
+
+
+def _render_legal_page(title: str, subtitle: str, body_html: str) -> HTMLResponse:
+    safe_app = html.escape(APP_NAME)
+    safe_title = html.escape(title)
+    safe_sub = html.escape(subtitle)
+    doc = f"""<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{safe_title} - {safe_app}</title>
+    <meta name="description" content="{safe_title} for {safe_app}">
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-neutral-950 text-neutral-200 font-sans antialiased min-h-screen flex flex-col">
+    <header class="border-b border-neutral-800 bg-neutral-900/90 sticky top-0 z-20">
+        <div class="max-w-3xl mx-auto px-4 py-4 flex items-center justify-between gap-4">
+            <a href="/" class="font-black text-xl tracking-tight uppercase text-white">{safe_app}</a>
+            <nav class="flex items-center gap-4 text-xs font-bold uppercase tracking-wider text-neutral-400">
+                <a href="/terms" class="hover:text-yellow-400">Terms</a>
+                <a href="/privacy" class="hover:text-yellow-400">Privacy</a>
+                <a href="/safety" class="hover:text-yellow-400">Safety</a>
+                <a href="/" class="bg-yellow-500 text-neutral-950 px-3 py-1.5 rounded-lg font-black hover:bg-yellow-400">Back to App</a>
+            </nav>
+        </div>
+    </header>
+    <main class="max-w-3xl mx-auto px-4 py-10 flex-1 w-full">
+        <div class="mb-6 bg-yellow-500/10 border border-yellow-500/40 text-yellow-300 px-4 py-3 rounded-xl text-xs font-black uppercase tracking-wider">
+            DRAFT – requires legal review before full commercial release
+        </div>
+        <h1 class="text-3xl sm:text-4xl font-black text-white mb-2">{safe_title}</h1>
+        <p class="text-neutral-400 text-sm mb-8">{safe_sub}</p>
+        <div class="space-y-6 text-sm leading-relaxed text-neutral-300">{body_html}</div>
+    </main>
+    <footer class="border-t border-neutral-800 py-6 text-center text-xs text-neutral-500">
+        {safe_app} &middot; <a href="/terms" class="hover:text-white">Terms</a> &middot; <a href="/privacy" class="hover:text-white">Privacy</a> &middot; <a href="/safety" class="hover:text-white">Meetup Safety</a>
+    </footer>
+</body>
+</html>"""
+    return HTMLResponse(content=doc)
+
+
+@app.get("/terms", response_class=HTMLResponse, include_in_schema=False)
+async def terms_page():
+    safe_app = html.escape(APP_NAME)
+    body = f"""
+        <section class="bg-neutral-900 border border-neutral-800 rounded-2xl p-6">
+            <h2 class="text-lg font-black text-white mb-2">1. Eligibility &amp; Age Requirement</h2>
+            <p>You must be at least {MIN_AGE} years old (or the minimum digital consent age in your jurisdiction, such as 16 in parts of the EU) to create an account on {safe_app}.</p>
+        </section>
+        <section class="bg-neutral-900 border border-neutral-800 rounded-2xl p-6">
+            <h2 class="text-lg font-black text-white mb-2">2. Acceptable Conduct &amp; Fair Play</h2>
+            <p>Players must treat others respectfully in chat and at in-person games. Harassment, hate speech, impersonation, engine cheating in rated games, and knowingly submitting false in-person match results are prohibited and may result in warnings or account bans.</p>
+        </section>
+        <section class="bg-neutral-900 border border-neutral-800 rounded-2xl p-6">
+            <h2 class="text-lg font-black text-white mb-2">3. In-Person Meetups</h2>
+            <p>{safe_app} helps players discover nearby chess games, venues, and community events. {safe_app} does not supervise in-person meetups or vet participants. You are solely responsible for your personal safety when meeting anyone in person. Always meet in public venues and review our <a href="/safety" class="text-yellow-400 underline">Meetup Safety Guide</a>.</p>
+        </section>
+        <section class="bg-neutral-900 border border-neutral-800 rounded-2xl p-6">
+            <h2 class="text-lg font-black text-white mb-2">4. Subscriptions &amp; Billing</h2>
+            <p>Core gameplay, ranked ratings, leaderboards, approximate-area radar, hiding from the map, blocking/reporting, and the in-person chess clock are free. Optional paid tiers (Pro and Organizer/Venue) are billed through Stripe and can be managed or cancelled via the Stripe Billing Portal.</p>
+        </section>
+    """
+    return _render_legal_page("Terms of Service", f"DRAFT – requires legal review. Applies to your use of {APP_NAME}.", body)
+
+
+@app.get("/privacy", response_class=HTMLResponse, include_in_schema=False)
+async def privacy_page():
+    safe_app = html.escape(APP_NAME)
+    body = f"""
+        <section class="bg-neutral-900 border border-neutral-800 rounded-2xl p-6">
+            <h2 class="text-lg font-black text-white mb-2">1. Approximate Location Privacy</h2>
+            <p>Location sharing on {safe_app} is strictly opt-in. When you share your location to appear on the local radar, your coordinates are snapped to an approximate ~1 km area grid with a private per-user offset before any other user or map sees them. We <strong>never</strong> transmit your exact GPS coordinates to other players. Your stored coordinates are automatically cleared whenever you go offline or after {LOCATION_EXPIRY_MINUTES} minutes of inactivity. You can also toggle &ldquo;Hide me from the map&rdquo; at any time for free.</p>
+        </section>
+        <section class="bg-neutral-900 border border-neutral-800 rounded-2xl p-6">
+            <h2 class="text-lg font-black text-white mb-2">2. Account, Chat &amp; Match Data</h2>
+            <p>We store your display name, rating history, match logs, messages, and optional linked chess platform usernames so the service works across devices. Chat messages are automatically screened for abusive language and may be reviewed by moderators if a user submits a report.</p>
+        </section>
+        <section class="bg-neutral-900 border border-neutral-800 rounded-2xl p-6">
+            <h2 class="text-lg font-black text-white mb-2">3. Payments &amp; Third Parties</h2>
+            <p>Paid subscriptions are processed by Stripe; {safe_app} never stores your credit card number. Authentication uses Firebase Auth or signed guest tokens. Map tiles are loaded from OpenStreetMap.</p>
+        </section>
+        <section class="bg-neutral-900 border border-neutral-800 rounded-2xl p-6">
+            <h2 class="text-lg font-black text-white mb-2">4. Your Controls</h2>
+            <p>You can go offline, hide yourself from the map, block any user, or report abuse directly in the app. To request account or data deletion, contact the site administrator.</p>
+        </section>
+    """
+    return _render_legal_page("Privacy Policy", f"DRAFT – requires legal review. How {APP_NAME} handles location, chat, and account data.", body)
+
+
+@app.get("/safety", response_class=HTMLResponse, include_in_schema=False)
+async def safety_page():
+    safe_app = html.escape(APP_NAME)
+    body = f"""
+        <section class="bg-neutral-900 border border-neutral-800 rounded-2xl p-6">
+            <h2 class="text-lg font-black text-white mb-2">1. Always Meet in Public Places</h2>
+            <p>Choose busy, well-lit public venues such as cafés, libraries, chess clubs, campus student centers, or public parks. Never agree to meet at a private residence or isolated spot with someone you do not already know.</p>
+        </section>
+        <section class="bg-neutral-900 border border-neutral-800 rounded-2xl p-6">
+            <h2 class="text-lg font-black text-white mb-2">2. Tell a Friend &amp; Stay in Control</h2>
+            <p>Let a friend or family member know where you are playing and when you expect to be back. Arrange your own transportation and keep your phone charged.</p>
+        </section>
+        <section class="bg-neutral-900 border border-neutral-800 rounded-2xl p-6">
+            <h2 class="text-lg font-black text-white mb-2">3. Cancel or Leave Any Time</h2>
+            <p>If anything feels uncomfortable before or during a meetup, you can cancel immediately in the app or leave the venue. Your safety always comes before a chess game.</p>
+        </section>
+        <section class="bg-neutral-900 border border-neutral-800 rounded-2xl p-6">
+            <h2 class="text-lg font-black text-white mb-2">4. Block &amp; Report Tools</h2>
+            <p>Use the <strong>Block</strong> button on any player&rsquo;s profile to immediately hide them from your radar, leaderboards, chat, and matchmaking. Use <strong>Report</strong> on profiles or in chat to alert {safe_app} moderators about harassment, no-shows, or suspicious behaviour.</p>
+        </section>
+    """
+    return _render_legal_page("In-Person Meetup Safety Guide", f"DRAFT – requires legal review. Practical guidelines for playing over-the-board chess with {APP_NAME}.", body)
+
+
 @app.get("/api/health")
 def health_check(db: Session = Depends(get_db)):
     db_ok = True
@@ -936,8 +1294,13 @@ async def get_player(
     db: Session = Depends(get_db),
     current_user: Optional[dict] = Depends(get_optional_user),
 ):
+    _purge_stale_locations(db)
     db_player = db.query(DBPlayer).filter(DBPlayer.id == user_id).first()
     if not db_player:
+        raise HTTPException(status_code=404, detail="Player not found")
+    if getattr(db_player, "isBanned", False) and (not current_user or current_user["uid"] != user_id):
+        raise HTTPException(status_code=404, detail="Player not found")
+    if current_user and current_user["uid"] != user_id and _is_blocked_between(db, current_user["uid"], user_id):
         raise HTTPException(status_code=404, detail="Player not found")
     # Hide incognito status/coords from other users
     data = format_player(db_player)
@@ -956,9 +1319,21 @@ async def create_or_update_player(
     if player.id != current_user["uid"]:
         raise HTTPException(status_code=403, detail="Cannot create or modify another player's profile")
 
+    enforce_clean_text(player.name, "Display name")
+    enforce_clean_text(player.status, "Status")
+    enforce_clean_text(player.about, "About")
+
     try:
         db_player = db.query(DBPlayer).filter(DBPlayer.id == player.id).first()
+        if db_player and getattr(db_player, "isBanned", False):
+            raise HTTPException(status_code=403, detail="This account has been banned")
+
         if not db_player:
+            if not player.ageConfirmed:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"You must confirm you are at least {MIN_AGE} years old to create an account.",
+                )
             db_player = DBPlayer(
                 id=player.id,
                 elo=1200,
@@ -966,11 +1341,19 @@ async def create_or_update_player(
                 losses=0,
                 platform="local",
                 linkedUsername="none",
-                hasRanked=False,
+                hasRanked=True,
                 isPremium=False,
                 isIncognito=False,
+                isBot=False,
+                isBanned=False,
+                warnings=0,
+                ageConfirmed=True,
+                ageConfirmedAt=time.time(),
             )
             db.add(db_player)
+        elif player.ageConfirmed and not getattr(db_player, "ageConfirmed", False):
+            db_player.ageConfirmed = True
+            db_player.ageConfirmedAt = time.time()
 
         db_player.name = (player.name or "Player").strip()
         db_player.avatar = player.avatar or db_player.avatar or (
@@ -980,19 +1363,27 @@ async def create_or_update_player(
         db_player.about = (player.about or "").strip()
         db_player.baseLocation = (player.baseLocation or "Local Area").strip()
         db_player.isOnline = bool(player.isOnline)
-        if db_player.isPremium:
-            db_player.isIncognito = bool(player.isIncognito)
-        db_player.updatedAt = time.time()
+        db_player.isIncognito = bool(player.isIncognito)
+        now = time.time()
+        db_player.updatedAt = now
 
-        if player.coords:
+        if not db_player.isOnline:
+            db_player.lat = None
+            db_player.lng = None
+            db_player.locationUpdatedAt = None
+        elif player.coords:
             db_player.lat = player.coords.lat
             db_player.lng = player.coords.lng
+            db_player.locationUpdatedAt = now
 
         db.commit()
         db.refresh(db_player)
         formatted = format_player(db_player)
-        await manager.broadcast_radar_update(formatted)
+        blocked_peers = _get_blocked_peer_ids(db, db_player.id)
+        await manager.broadcast_radar_update(formatted, exclude_uids=blocked_peers)
         return {"status": "success", "player": formatted}
+    except HTTPException:
+        raise
     except Exception as exc:
         db.rollback()
         logger.exception("Error saving player %s", player.id)
@@ -1012,28 +1403,42 @@ async def patch_player(
     db_player = db.query(DBPlayer).filter(DBPlayer.id == user_id).first()
     if not db_player:
         raise HTTPException(status_code=404, detail="Player not found")
+    if getattr(db_player, "isBanned", False):
+        raise HTTPException(status_code=403, detail="This account has been banned")
 
     update_data = _model_to_dict(updates, exclude_unset=True)
+    if "name" in update_data:
+        enforce_clean_text(update_data["name"], "Display name")
+    if "status" in update_data:
+        enforce_clean_text(update_data["status"], "Status")
+    if "about" in update_data:
+        enforce_clean_text(update_data["about"], "About")
 
-    # Only PRO users may enable Incognito mode
-    if update_data.get("isIncognito") and not db_player.isPremium:
-        raise HTTPException(status_code=403, detail="Incognito mode requires Chrono Chess PRO")
-
+    # Hide-from-map (isIncognito) is FREE for all players
+    now = time.time()
     for key, value in update_data.items():
         if key == "coords" and value is not None:
             db_player.lat = value["lat"]
             db_player.lng = value["lng"]
+            db_player.locationUpdatedAt = now
         elif hasattr(db_player, key):
             setattr(db_player, key, value)
 
-    db_player.updatedAt = time.time()
+    # Clear stored coordinates whenever a user goes offline
+    if update_data.get("isOnline") is False:
+        db_player.lat = None
+        db_player.lng = None
+        db_player.locationUpdatedAt = None
+
+    db_player.updatedAt = now
     try:
         db.commit()
         db.refresh(db_player)
         formatted = format_player(db_player)
 
         if any(k in update_data for k in ("coords", "isOnline", "isIncognito", "name", "status")):
-            await manager.broadcast_radar_update(formatted)
+            blocked_peers = _get_blocked_peer_ids(db, user_id)
+            await manager.broadcast_radar_update(formatted, exclude_uids=blocked_peers)
 
         return {"status": "success", "player": formatted}
     except Exception as exc:
@@ -1050,19 +1455,28 @@ async def upgrade_player_tier(
 ):
     if user_id != current_user["uid"]:
         raise HTTPException(status_code=403, detail="Cannot upgrade another player's account")
-    if not ALLOW_FREE_BETA:
-        raise HTTPException(status_code=402, detail="Paid billing required")
 
     db_player = db.query(DBPlayer).filter(DBPlayer.id == user_id).first()
     if not db_player:
         raise HTTPException(status_code=404, detail="Player not found")
 
-    if req.tier == "pro":
-        db_player.isPremium = True
+    # Ranked play is always free for everyone
+    if req.tier == "ranked":
         db_player.hasRanked = True
-    elif req.tier == "ranked":
-        db_player.hasRanked = True
+        db.commit()
+        db.refresh(db_player)
+        return {"status": "success", "player": format_player(db_player)}
 
+    # Paid tiers may ONLY be changed via a verified Stripe webhook (unless ALLOW_FREE_BETA=true)
+    if not ALLOW_FREE_BETA:
+        raise HTTPException(
+            status_code=402,
+            detail="Subscriptions are managed via Stripe Checkout (/api/billing/checkout).",
+        )
+
+    db_player.tier = req.tier
+    db_player.isPremium = True
+    db_player.hasRanked = True
     db_player.updatedAt = time.time()
     db.commit()
     db.refresh(db_player)
@@ -1071,20 +1485,281 @@ async def upgrade_player_tier(
     return {"status": "success", "player": formatted}
 
 
+# --- STRIPE BILLING ENDPOINTS (ONLY VERIFIED WEBHOOK GRANTS/REVOKES TIERS) ---
+def _verify_stripe_signature(payload_bytes: bytes, sig_header: str, secret: str, tolerance_sec: int = 300) -> bool:
+    if not sig_header or not secret:
+        return False
+    timestamp = None
+    signatures = []
+    for part in sig_header.split(","):
+        part = part.strip()
+        if part.startswith("t="):
+            timestamp = part[2:]
+        elif part.startswith("v1="):
+            signatures.append(part[3:])
+    if not timestamp or not signatures:
+        return False
+    try:
+        ts_int = int(timestamp)
+    except ValueError:
+        return False
+    if abs(time.time() - ts_int) > tolerance_sec:
+        return False
+    signed_payload = f"{timestamp}.".encode("utf-8") + payload_bytes
+    expected = hmac.new(secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
+    return any(hmac.compare_digest(expected, sig) for sig in signatures)
+
+
+def _tier_from_stripe_price(price_id: Optional[str]) -> Optional[str]:
+    if not price_id:
+        return None
+    if STRIPE_PRICE_ORGANIZER and price_id == STRIPE_PRICE_ORGANIZER:
+        return "organizer"
+    if STRIPE_PRICE_PRO and price_id == STRIPE_PRICE_PRO:
+        return "pro"
+    return None
+
+
+@app.post("/api/billing/checkout")
+async def create_billing_checkout(
+    req: CheckoutRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    if ALLOW_FREE_BETA and req.tier == "pro":
+        return {"mode": "free_beta", "message": "Free beta is active — all Pro features are already unlocked."}
+
+    if not STRIPE_SECRET_KEY:
+        raise HTTPException(status_code=503, detail="Stripe billing is not configured on this server yet.")
+
+    price_id = STRIPE_PRICE_PRO if req.tier == "pro" else STRIPE_PRICE_ORGANIZER
+    if not price_id:
+        raise HTTPException(status_code=503, detail=f"Stripe price ID for tier '{req.tier}' is not configured.")
+
+    base_url = PUBLIC_BASE_URL or str(request.base_url).rstrip("/")
+    success_url = req.successUrl if (req.successUrl and req.successUrl.startswith(base_url)) else f"{base_url}/?billing=success"
+    cancel_url = req.cancelUrl if (req.cancelUrl and req.cancelUrl.startswith(base_url)) else f"{base_url}/?billing=cancelled"
+
+    uid = current_user["uid"]
+    player = db.query(DBPlayer).filter(DBPlayer.id == uid).first()
+    if not player:
+        raise HTTPException(status_code=404, detail="Player not found")
+
+    form_data = {
+        "mode": "subscription",
+        "line_items[0][price]": price_id,
+        "line_items[0][quantity]": "1",
+        "success_url": success_url,
+        "cancel_url": cancel_url,
+        "client_reference_id": uid,
+        "metadata[user_id]": uid,
+        "metadata[tier]": req.tier,
+    }
+    if getattr(player, "stripeCustomerId", None):
+        form_data["customer"] = player.stripeCustomerId
+
+    async with httpx.AsyncClient(timeout=10.0) as client_http:
+        resp = await client_http.post(
+            "https://api.stripe.com/v1/checkout/sessions",
+            auth=(STRIPE_SECRET_KEY, ""),
+            data=form_data,
+        )
+    if resp.status_code >= 400:
+        logger.error("Stripe checkout error: %s", resp.text)
+        raise HTTPException(status_code=502, detail="Could not create Stripe checkout session.")
+    data = resp.json()
+    return {"mode": "stripe", "url": data.get("url"), "sessionId": data.get("id")}
+
+
+@app.post("/api/billing/webhook")
+async def stripe_billing_webhook(request: Request, db: Session = Depends(get_db)):
+    if not STRIPE_WEBHOOK_SECRET:
+        raise HTTPException(status_code=503, detail="Stripe webhook secret is not configured.")
+    raw_body = await request.body()
+    sig_header = request.headers.get("Stripe-Signature", "")
+    if not _verify_stripe_signature(raw_body, sig_header, STRIPE_WEBHOOK_SECRET):
+        raise HTTPException(status_code=400, detail="Invalid Stripe webhook signature")
+
+    try:
+        event = json.loads(raw_body.decode("utf-8"))
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid webhook JSON payload")
+
+    event_type = event.get("type", "")
+    obj = (event.get("data") or {}).get("object") or {}
+
+    if event_type == "checkout.session.completed":
+        metadata = obj.get("metadata") or {}
+        uid = metadata.get("user_id") or obj.get("client_reference_id")
+        tier = metadata.get("tier") or "pro"
+        if tier not in ("pro", "organizer"):
+            tier = "pro"
+        if uid:
+            player = db.query(DBPlayer).filter(DBPlayer.id == uid).first()
+            if player:
+                player.tier = tier
+                player.isPremium = True
+                if obj.get("customer"):
+                    player.stripeCustomerId = str(obj["customer"])
+                if obj.get("subscription"):
+                    player.stripeSubscriptionId = str(obj["subscription"])
+                player.updatedAt = time.time()
+                db.commit()
+                await manager.broadcast_radar_update(format_player(player))
+
+    elif event_type in ("customer.subscription.deleted", "customer.subscription.updated"):
+        customer_id = obj.get("customer")
+        sub_id = obj.get("id")
+        sub_status = obj.get("status", "")
+        player = None
+        if sub_id:
+            player = db.query(DBPlayer).filter(DBPlayer.stripeSubscriptionId == str(sub_id)).first()
+        if not player and customer_id:
+            player = db.query(DBPlayer).filter(DBPlayer.stripeCustomerId == str(customer_id)).first()
+
+        if player:
+            if event_type == "customer.subscription.deleted" or sub_status in ("canceled", "unpaid", "incomplete_expired"):
+                player.tier = "free"
+                player.isPremium = False
+            elif sub_status in ("active", "trialing"):
+                items = ((obj.get("items") or {}).get("data")) or []
+                price_id = ((items[0].get("price") or {}).get("id")) if items else None
+                mapped = _tier_from_stripe_price(price_id)
+                if mapped:
+                    player.tier = mapped
+                player.isPremium = player.tier in ("pro", "organizer")
+            player.updatedAt = time.time()
+            db.commit()
+            await manager.broadcast_radar_update(format_player(player))
+
+    return {"received": True, "event": event_type}
+
+
+@app.post("/api/billing/portal")
+async def create_billing_portal(
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    if not STRIPE_SECRET_KEY:
+        raise HTTPException(status_code=503, detail="Stripe billing is not configured on this server yet.")
+    player = db.query(DBPlayer).filter(DBPlayer.id == current_user["uid"]).first()
+    if not player or not getattr(player, "stripeCustomerId", None):
+        raise HTTPException(status_code=400, detail="No active Stripe billing account found.")
+
+    base_url = PUBLIC_BASE_URL or str(request.base_url).rstrip("/")
+    async with httpx.AsyncClient(timeout=10.0) as client_http:
+        resp = await client_http.post(
+            "https://api.stripe.com/v1/billing_portal/sessions",
+            auth=(STRIPE_SECRET_KEY, ""),
+            data={"customer": player.stripeCustomerId, "return_url": f"{base_url}/"},
+        )
+    if resp.status_code >= 400:
+        raise HTTPException(status_code=502, detail="Could not create Stripe billing portal session.")
+    return {"url": resp.json().get("url")}
+
+
 @app.get("/api/players")
 async def get_active_players(
     db: Session = Depends(get_db),
     current_user: Optional[dict] = Depends(get_optional_user),
 ):
+    _purge_stale_locations(db)
     players = db.query(DBPlayer).order_by(DBPlayer.updatedAt.desc()).limit(500).all()
     caller_uid = current_user["uid"] if current_user else None
+    blocked_peers = _get_blocked_peer_ids(db, caller_uid)
     result = []
     for p in players:
-        # Strictly hide incognito users from other players on the server side
+        if getattr(p, "isBanned", False) and p.id != caller_uid:
+            continue
+        if p.id in blocked_peers:
+            continue
+        # Strictly hide hidden-from-map users from other players on the server side
         if getattr(p, "isIncognito", False) and p.id != caller_uid:
             continue
         result.append(format_player(p))
     return result
+
+
+# --- BLOCKS ENDPOINTS ---
+@app.get("/api/blocks")
+async def list_blocked_users(
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    rows = (
+        db.query(DBBlock)
+        .filter(DBBlock.blockerId == current_user["uid"])
+        .order_by(DBBlock.createdAt.desc())
+        .all()
+    )
+    blocked_ids = [r.blockedId for r in rows]
+    players_by_id = {}
+    if blocked_ids:
+        for p in db.query(DBPlayer).filter(DBPlayer.id.in_(blocked_ids)).all():
+            players_by_id[p.id] = p
+    return [
+        {
+            "userId": r.blockedId,
+            "name": players_by_id[r.blockedId].name if r.blockedId in players_by_id else r.blockedId,
+            "avatar": format_player(players_by_id[r.blockedId])["avatar"] if r.blockedId in players_by_id else "",
+            "createdAt": r.createdAt,
+        }
+        for r in rows
+    ]
+
+
+@app.post("/api/blocks/{user_id}")
+async def block_user(
+    user_id: str,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    blocker_id = current_user["uid"]
+    if user_id == blocker_id:
+        raise HTTPException(status_code=400, detail="Cannot block yourself")
+
+    existing = (
+        db.query(DBBlock)
+        .filter(DBBlock.blockerId == blocker_id, DBBlock.blockedId == user_id)
+        .first()
+    )
+    if not existing:
+        db.add(DBBlock(blockerId=blocker_id, blockedId=user_id, createdAt=time.time()))
+
+    # Cancel any pending challenges between them
+    pending_msgs = (
+        db.query(DBMessage)
+        .filter(
+            DBMessage.status == "pending",
+            or_(
+                and_(DBMessage.senderId == blocker_id, DBMessage.recipientId == user_id),
+                and_(DBMessage.senderId == user_id, DBMessage.recipientId == blocker_id),
+            ),
+        )
+        .all()
+    )
+    for m in pending_msgs:
+        m.status = "cancelled"
+
+    db.commit()
+    return {"status": "blocked", "userId": user_id}
+
+
+@app.delete("/api/blocks/{user_id}")
+async def unblock_user(
+    user_id: str,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    blocker_id = current_user["uid"]
+    db.query(DBBlock).filter(
+        DBBlock.blockerId == blocker_id,
+        DBBlock.blockedId == user_id,
+    ).delete()
+    db.commit()
+    return {"status": "unblocked", "userId": user_id}
 
 
 # --- MARKETPLACE ENDPOINTS ---
@@ -1171,6 +1846,8 @@ async def join_matchmaking(
     db_player = db.query(DBPlayer).filter(DBPlayer.id == uid).first()
     if not db_player:
         raise HTTPException(status_code=404, detail="Player profile not found")
+    if getattr(db_player, "isBanned", False):
+        raise HTTPException(status_code=403, detail="This account has been banned")
 
     # Auto-mark searching player online regardless of Radar GO button or GPS permissions
     now = time.time()
@@ -1180,11 +1857,12 @@ async def join_matchmaking(
     db.commit()
     db.refresh(db_player)
     if not was_online:
-        await manager.broadcast_radar_update(format_player(db_player))
+        await manager.broadcast_radar_update(format_player(db_player), exclude_uids=_get_blocked_peer_ids(db, uid))
 
     if getattr(db_player, "isIncognito", False):
-        raise HTTPException(status_code=400, detail="Disable Incognito Mode to join Quick Match")
+        raise HTTPException(status_code=400, detail="Disable 'Hide me from the map' to join Quick Match")
 
+    blocked_peers = _get_blocked_peer_ids(db, uid)
     matched_msg = None
     matched_opp_id = None
 
@@ -1198,14 +1876,19 @@ async def join_matchmaking(
         for q_uid in stale_uids:
             matchmaking_queue.pop(q_uid, None)
 
-        # Find best waiting opponent (strictly excluding same uid and incognito players)
+        # Find best waiting opponent (strictly excluding same uid, blocked peers, banned, bots, and hidden players)
         # Prefers local GPS proximity when available, and automatically expands globally to any waiting player
         candidates: List[Tuple[float, float, DBPlayer]] = []
         for cand_uid, entry in list(matchmaking_queue.items()):
-            if cand_uid == uid:
+            if cand_uid == uid or cand_uid in blocked_peers:
                 continue
             cand_player = db.query(DBPlayer).filter(DBPlayer.id == cand_uid).first()
-            if not cand_player or getattr(cand_player, "isIncognito", False):
+            if (
+                not cand_player
+                or getattr(cand_player, "isIncognito", False)
+                or getattr(cand_player, "isBanned", False)
+                or getattr(cand_player, "isBot", False)
+            ):
                 matchmaking_queue.pop(cand_uid, None)
                 continue
             if (
@@ -1322,6 +2005,15 @@ async def create_match_request(
         raise HTTPException(status_code=403, detail="Sender ID must match authenticated user")
     if msg.senderId == msg.recipientId:
         raise HTTPException(status_code=400, detail="Cannot challenge yourself")
+    if _is_blocked_between(db, msg.senderId, msg.recipientId):
+        raise HTTPException(status_code=403, detail="Cannot challenge a blocked user")
+
+    sender_player = db.query(DBPlayer).filter(DBPlayer.id == msg.senderId).first()
+    if sender_player and getattr(sender_player, "isBanned", False):
+        raise HTTPException(status_code=403, detail="This account has been banned")
+
+    enforce_clean_text(msg.text, "Challenge message")
+    enforce_clean_text(msg.location, "Location")
 
     # Only block if an ACTIVE (pending or accepted) match already exists between these two players.
     # Previous completed, declined, or cancelled matches never block a rematch or new challenge.
@@ -1396,12 +2088,18 @@ async def send_chat_log(
 
     if current_user["uid"] not in (db_msg.senderId, db_msg.recipientId):
         raise HTTPException(status_code=403, detail="Not a participant in this match")
+    if _is_blocked_between(db, db_msg.senderId, db_msg.recipientId):
+        raise HTTPException(status_code=403, detail="Cannot message a blocked user")
 
     if db_msg.status in ("declined", "completed", "cancelled"):
         raise HTTPException(
             status_code=400,
             detail=f"Cannot send messages or moves on a {db_msg.status} match",
         )
+
+    if not chat.text.startswith(("MOVE:", "FEN:")):
+        raw_chat_text = chat.text[6:] if chat.text.startswith("QUICK:") else chat.text
+        enforce_clean_text(raw_chat_text, "Message")
 
     current_logs = list(db_msg.chatLogs or [])
     if len(current_logs) >= MAX_CHAT_LOGS:
@@ -1478,8 +2176,8 @@ async def update_message(
                     }
                 )
 
-                # Zero-sum ELO calculation for Ranked matches
-                if winner.hasRanked and loser.hasRanked:
+                # Zero-sum ELO calculation for all real-player matches (Ranked is FREE for everyone)
+                if not getattr(winner, "isBot", False) and not getattr(loser, "isBot", False):
                     k_factor = 32
                     expected_winner = 1 / (1 + 10 ** (((loser.elo or 1200) - (winner.elo or 1200)) / 400))
                     win_gain = max(1, int(round(k_factor * (1 - expected_winner))))
@@ -1586,14 +2284,18 @@ async def admin_dashboard(
         "".join(
             [
                 f"""
-        <div class="bg-neutral-800 p-4 rounded-xl border-l-4 border-red-500 mb-3 shadow-lg">
+        <div class="bg-neutral-800 p-4 rounded-xl border-l-4 {'border-red-500' if (getattr(r, 'status', 'open') or 'open') == 'open' else 'border-neutral-600'} mb-3 shadow-lg">
             <div class="flex justify-between items-start gap-2">
                 <div class="min-w-0">
-                    <h3 class="font-bold text-red-400 text-sm truncate">Target ID: {html.escape(r.reportedUserId or '')}</h3>
+                    <h3 class="font-bold text-red-400 text-sm truncate">Target ID: {html.escape(r.reportedUserId or '')} <span class="ml-2 text-[10px] uppercase px-1.5 py-0.5 rounded bg-neutral-900 text-neutral-300">{html.escape(getattr(r, 'status', 'open') or 'open')}</span></h3>
                     <p class="text-xs text-neutral-400 mt-1"><strong>Reason:</strong> {html.escape(r.reason or '')}</p>
                     <p class="text-neutral-300 mt-2 text-sm break-words">"{html.escape(r.details or '')}"</p>
                 </div>
-                <button onclick="dismissReport({int(r.id)})" class="bg-neutral-700 hover:bg-neutral-600 text-white px-3 py-1.5 rounded text-xs font-bold transition shrink-0">Dismiss</button>
+                <div class="flex gap-1.5 shrink-0">
+                    <button onclick="reportAction({int(r.id)}, 'dismiss')" class="bg-neutral-700 hover:bg-neutral-600 text-white px-2.5 py-1.5 rounded text-xs font-bold transition">Dismiss</button>
+                    <button onclick="reportAction({int(r.id)}, 'warn')" class="bg-yellow-600/30 hover:bg-yellow-600/50 text-yellow-300 border border-yellow-600/50 px-2.5 py-1.5 rounded text-xs font-bold transition">Warn</button>
+                    <button onclick="reportAction({int(r.id)}, 'ban')" class="bg-red-600/30 hover:bg-red-600/50 text-red-300 border border-red-600/50 px-2.5 py-1.5 rounded text-xs font-bold transition">Ban</button>
+                </div>
             </div>
         </div>
         """
@@ -1613,7 +2315,11 @@ async def admin_dashboard(
         if fp["hasRanked"]:
             badges += "<span class='text-[10px] bg-blue-500/20 text-blue-400 px-1 rounded ml-1'>Ranked</span>"
         if fp["isIncognito"]:
-            badges += "<span class='text-[10px] bg-purple-500/20 text-purple-400 px-1 rounded ml-1'>Ghost</span>"
+            badges += "<span class='text-[10px] bg-purple-500/20 text-purple-400 px-1 rounded ml-1'>Hidden</span>"
+        if fp["isBot"]:
+            badges += "<span class='text-[10px] bg-neutral-700 text-neutral-200 px-1 rounded ml-1 font-bold'>BOT</span>"
+        if fp["isBanned"]:
+            badges += "<span class='text-[10px] bg-red-600/30 text-red-400 px-1 rounded ml-1 font-bold'>BANNED</span>"
 
         player_json_attr = html.escape(
             json.dumps(
@@ -1838,6 +2544,16 @@ async def admin_dashboard(
                 if (res.ok) window.location.reload();
             }}
 
+            async function reportAction(id, action) {{
+                if (!confirm("Apply action '" + action + "' to report #" + id + "?")) return;
+                const res = await fetch('/api/admin/reports/' + id + '/action', {{
+                    method: 'POST',
+                    headers: {{ 'Content-Type': 'application/json' }},
+                    body: JSON.stringify({{ action }})
+                }});
+                if (res.ok) window.location.reload();
+            }}
+
             async function kickUser(id) {{
                 if (!confirm("Force disconnect user?")) return;
                 const res = await fetch('/api/admin/players/' + encodeURIComponent(id) + '/kick', {{ method: 'POST' }});
@@ -1907,6 +2623,57 @@ async def dismiss_report(report_id: int, db: Session = Depends(get_db), admin: s
     return {"status": "success"}
 
 
+@app.post("/api/admin/reports/{report_id}/action")
+async def resolve_report_action(
+    report_id: int,
+    req: ReportActionRequest,
+    db: Session = Depends(get_db),
+    admin: str = Depends(verify_admin),
+):
+    report = db.query(DBReport).filter(DBReport.id == report_id).first()
+    if not report:
+        raise HTTPException(status_code=404, detail="Report not found")
+
+    target = db.query(DBPlayer).filter(DBPlayer.id == report.reportedUserId).first()
+    now = time.time()
+    report.adminAction = req.action
+    report.resolvedAt = now
+
+    if req.action == "dismiss":
+        report.status = "dismissed"
+    elif req.action == "warn":
+        report.status = "warned"
+        if target:
+            target.warnings = (getattr(target, "warnings", 0) or 0) + 1
+            await manager.send_personal_message(
+                {
+                    "type": "SERVER_ANNOUNCEMENT",
+                    "data": f"Moderation warning: please review {APP_NAME} community guidelines.",
+                },
+                target.id,
+            )
+    elif req.action == "ban":
+        report.status = "banned"
+        if target:
+            target.isBanned = True
+            target.isOnline = False
+            target.lat = None
+            target.lng = None
+            target.locationUpdatedAt = None
+            matchmaking_queue.pop(target.id, None)
+            ws = manager.active_connections.get(target.id)
+            if ws:
+                try:
+                    await ws.close(code=1008, reason="Account banned")
+                except Exception:
+                    pass
+                manager.disconnect(target.id, ws)
+            await manager.broadcast_radar_update(format_player(target))
+
+    db.commit()
+    return {"status": "success", "reportStatus": report.status}
+
+
 @app.delete("/api/admin/players/{user_id}")
 async def ban_player(user_id: str, db: Session = Depends(get_db), admin: str = Depends(verify_admin)):
     player = db.query(DBPlayer).filter(DBPlayer.id == user_id).first()
@@ -1928,6 +2695,10 @@ async def kick_player(user_id: str, db: Session = Depends(get_db), admin: str = 
     player = db.query(DBPlayer).filter(DBPlayer.id == user_id).first()
     if player:
         player.isOnline = False
+        player.lat = None
+        player.lng = None
+        player.locationUpdatedAt = None
+        matchmaking_queue.pop(user_id, None)
         db.commit()
         ws = manager.active_connections.get(user_id)
         if ws:
@@ -1967,6 +2738,8 @@ async def broadcast_msg(msg: BroadcastModel, admin: str = Depends(verify_admin))
 
 @app.post("/api/admin/spawn_bots")
 async def spawn_bots(db: Session = Depends(get_db), admin: str = Depends(verify_admin)):
+    if ENV == "production":
+        raise HTTPException(status_code=403, detail="Test bots are disabled in production")
     base_lat, base_lng = 43.5460, -80.2436
     new_bots = []
     for i in range(5):
@@ -1975,7 +2748,7 @@ async def spawn_bots(db: Session = Depends(get_db), admin: str = Depends(verify_
             id=bot_id,
             name=f"ChessBot Alpha {i + 1}",
             avatar=f"https://api.dicebear.com/9.x/bottts-neutral/svg?seed={bot_id}&backgroundColor=eab308",
-            status="Scanning area for challengers. Beep.",
+            status="Practice bot (development only).",
             about="Automated radar test bot.",
             baseLocation="Guelph, ON",
             isOnline=True,
@@ -1984,11 +2757,16 @@ async def spawn_bots(db: Session = Depends(get_db), admin: str = Depends(verify_
             wins=random.randint(0, 20),
             losses=random.randint(0, 15),
             elo=random.randint(800, 2200),
-            platform="chesscom",
-            linkedUsername="chessbot",
-            hasRanked=random.choice([True, False]),
-            isPremium=random.choice([True, False]),
+            platform="bot",
+            linkedUsername="bot",
+            hasRanked=False,
+            isPremium=False,
             isIncognito=False,
+            isBot=True,
+            isBanned=False,
+            ageConfirmed=True,
+            ageConfirmedAt=time.time(),
+            locationUpdatedAt=time.time(),
             updatedAt=time.time(),
         )
         db.add(bot)
@@ -2020,12 +2798,20 @@ async def websocket_endpoint(
     user_id: str,
     token: Optional[str] = Query(default=None),
 ):
-    # Verify token matches user_id
+    # Verify token matches user_id and user is not banned
     try:
         user = await verify_auth_token(token or "")
         if user["uid"] != user_id:
             await websocket.close(code=1008, reason="Forbidden")
             return
+        db = SessionLocal()
+        try:
+            db_player = db.query(DBPlayer).filter(DBPlayer.id == user_id).first()
+            if db_player and getattr(db_player, "isBanned", False):
+                await websocket.close(code=1008, reason="Account banned")
+                return
+        finally:
+            db.close()
     except HTTPException:
         await websocket.close(code=1008, reason="Unauthorized")
         return
@@ -2048,17 +2834,22 @@ async def websocket_endpoint(
                     formatted_player = None
                     try:
                         db_player = db.query(DBPlayer).filter(DBPlayer.id == user_id).first()
-                        if db_player:
+                        if db_player and not getattr(db_player, "isBanned", False) and db_player.isOnline:
+                            now_ts = time.time()
                             db_player.lat = float(lat)
                             db_player.lng = float(lng)
-                            db_player.updatedAt = time.time()
+                            db_player.locationUpdatedAt = now_ts
+                            db_player.updatedAt = now_ts
                             db.commit()
                             formatted_player = format_player(db_player)
+                            blocked_peers = _get_blocked_peer_ids(db, user_id)
+                        else:
+                            blocked_peers = set()
                     finally:
                         db.close()
 
                     if formatted_player:
-                        await manager.broadcast_radar_update(formatted_player)
+                        await manager.broadcast_radar_update(formatted_player, exclude_uids=blocked_peers)
 
     except WebSocketDisconnect:
         removed_active = manager.disconnect(user_id, websocket)
@@ -2066,17 +2857,22 @@ async def websocket_endpoint(
             matchmaking_queue.pop(user_id, None)
             db = SessionLocal()
             formatted_player = None
+            blocked_peers = set()
             try:
                 db_player = db.query(DBPlayer).filter(DBPlayer.id == user_id).first()
-                if db_player and db_player.isOnline:
+                if db_player:
                     db_player.isOnline = False
+                    db_player.lat = None
+                    db_player.lng = None
+                    db_player.locationUpdatedAt = None
                     db.commit()
                     formatted_player = format_player(db_player)
+                    blocked_peers = _get_blocked_peer_ids(db, user_id)
             finally:
                 db.close()
 
             if formatted_player:
-                asyncio.create_task(manager.broadcast_radar_update(formatted_player))
+                asyncio.create_task(manager.broadcast_radar_update(formatted_player, exclude_uids=blocked_peers))
 
 
 if __name__ == "__main__":

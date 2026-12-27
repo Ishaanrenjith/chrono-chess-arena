@@ -3,9 +3,31 @@
 Chrono Chess is a real-time 3D multiplayer chess web application built with **Three.js**, **chess.js**, **Leaflet**, and a **FastAPI + WebSocket + SQLAlchemy** backend.
 
 ## Features
-- **High-FPS 3D Arena**: OrbitControls with damping, cached PMREM HDRI environment maps, on-demand `2048x2048` `PCFSoftShadowMap` shadows, warm ivory/obsidian chess pieces with contact shadows, procedural board textures, pawn promotion modal, and built-in minimax AI worker.
-- **Local Radar & Matchmaking**: Real-time WebSocket GPS radar with clickable Leaflet map pins, Casual/Ranked modes, zero-sum ELO updates, and live in-game chat + Quick Chat.
-- **Security & Admin Command Center**: Firebase RS256 ID token + signed guest HS256 JWT authentication, IP-based sliding-window rate limiting, XSS-escaped `/admin` dashboard, and fail-fast production environment validation.
+- **High-FPS 3D Arena**: OrbitControls with damping, cached PMREM HDRI environment maps, desktop/mobile adaptive WebGL scaling, tournament green-and-cream board with natural walnut wood frame, red capture highlights, pawn promotion modal, and built-in minimax AI worker.
+- **Privacy-First Local Radar & Free Ranked Play**: Approximate ~1 km area circles (exact coordinates are never sent to any client), explicit location opt-in, free "Hide me from the map" toggle, free Ranked ELO & leaderboards, simultaneous matchmaking queue with global fallback, rematches, and real-time chat + Quick Chat.
+- **Safety, Moderation & Admin Command Center**: Age-gate confirmation, draft `/terms`, `/privacy`, and `/safety` legal pages, mutual user blocking (`/api/blocks`), reporting with Dismiss/Warn/Ban actions in `/admin`, server-side profanity filter, Firebase RS256 + signed guest HS256 JWT auth, IP rate limiting, and optional Stripe billing routes behind env vars (disabled by default for a 100% free launch).
+
+---
+
+## Environment Variables
+
+See [.env.example](.env.example) for the complete list. Key Phase 1 & 2 variables:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `APP_NAME` | `Chrono Chess` | Display brand name across backend, legal pages, and UI |
+| `ENV` | `development` | Set to `production` to enforce required secrets and disable test bots |
+| `SECRET_KEY` | *(required in prod)* | Signs guest JWTs and derives private ~1 km coordinate offsets |
+| `FIREBASE_PROJECT_ID` | `chrono-chess` | Firebase project ID for RS256 ID token verification |
+| `DATABASE_URL` | *(required in prod)* | SQLAlchemy PostgreSQL/SQLite URL (`postgres://` auto-normalized) |
+| `CORS_ORIGINS` | `*` *(explicit in prod)* | Comma-separated allowed origins |
+| `ADMIN_USER` / `ADMIN_PASS` | `admin` / *(required in prod)* | HTTP Basic credentials for `/admin` |
+| `MIN_AGE` | `13` | Minimum signup confirmation age (e.g. `16` for EU) |
+| `LOCATION_EXPIRY_MINUTES` | `60` | Auto-clears stored coordinates after N minutes of inactivity |
+| `PROFANITY_WORDS` | *(built-in list)* | Optional comma-separated extra words blocked in profiles/chat |
+| `ALLOW_FREE_BETA` | `false` | Optional flag to unlock Pro tier during beta |
+| `PUBLIC_BASE_URL` | *(request host)* | Canonical URL used for Stripe redirect callbacks |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_PRO`, `STRIPE_PRICE_ORGANIZER` | *(empty)* | Optional Stripe Checkout / Webhook / Portal credentials |
 
 ---
 

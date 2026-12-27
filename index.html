@@ -80,6 +80,18 @@
         .glow-wood { box-shadow: 0 0 10px rgba(180, 83, 9, 0.4); border-color: rgba(180, 83, 9, 0.6); } .glow-stone { box-shadow: 0 0 10px rgba(168, 162, 158, 0.4); border-color: rgba(168, 162, 158, 0.6); } .glow-iron { box-shadow: 0 0 12px rgba(148, 163, 184, 0.4); border-color: rgba(148, 163, 184, 0.6); } .glow-bronze { box-shadow: 0 0 15px rgba(251, 146, 60, 0.4); border-color: rgba(251, 146, 60, 0.6); } .glow-silver { box-shadow: 0 0 15px rgba(209, 213, 219, 0.4); border-color: rgba(209, 213, 219, 0.6); } .glow-gold { box-shadow: 0 0 15px rgba(250, 204, 21, 0.5); border-color: rgba(250, 204, 21, 0.7); } .glow-platinum { box-shadow: 0 0 15px rgba(94, 234, 212, 0.5); border-color: rgba(94, 234, 212, 0.7); } .glow-diamond { box-shadow: 0 0 15px rgba(34, 211, 238, 0.6); border-color: rgba(34, 211, 238, 0.8); } .glow-master { box-shadow: 0 0 20px rgba(248, 113, 113, 0.6); border-color: rgba(248, 113, 113, 0.8); } .glow-national-master { box-shadow: 0 0 20px rgba(239, 68, 68, 0.6); border-color: rgba(239, 68, 68, 0.8); } .glow-international-master { box-shadow: 0 0 22px rgba(192, 132, 252, 0.6); border-color: rgba(192, 132, 252, 0.8); } .glow-grandmaster { box-shadow: 0 0 25px rgba(168, 85, 247, 0.7); border-color: rgba(168, 85, 247, 0.9); } .glow-super-gm { box-shadow: 0 0 25px rgba(217, 70, 239, 0.7); border-color: rgba(217, 70, 239, 0.9); } .glow-legend { box-shadow: 0 0 25px rgba(99, 102, 241, 0.7); border-color: rgba(99, 102, 241, 0.9); } .glow-champion { box-shadow: 0 0 30px rgba(244, 63, 94, 0.8); border-color: rgba(244, 63, 94, 1); } .glow-premium { box-shadow: 0 0 20px rgba(250, 204, 21, 0.6); border-color: rgba(250, 204, 21, 1); }
 
         .toast-msg { z-index: 1000 !important; }
+        button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible {
+            outline: 2px solid #facc15;
+            outline-offset: 2px;
+        }
+        @media (prefers-reduced-motion: reduce) {
+            *, *::before, *::after {
+                animation-duration: 0.01ms !important;
+                animation-iteration-count: 1 !important;
+                transition-duration: 0.01ms !important;
+                scroll-behavior: auto !important;
+            }
+        }
     </style>
 </head>
 <body class="bg-neutral-950 text-neutral-100 font-sans antialiased selection:bg-yellow-500/30 h-[100dvh] flex flex-col relative overflow-hidden">
@@ -138,6 +150,11 @@
                 <button onclick="app.handleGuestPlay()" id="btn-guest-play" class="w-full text-xs font-bold text-neutral-500 hover:text-white uppercase tracking-wider py-2 transition-colors">
                     Play as Guest
                 </button>
+                <div class="mt-5 pt-4 border-t border-neutral-800 flex justify-center gap-4 text-[11px] font-bold text-neutral-400">
+                    <a href="/terms" target="_blank" rel="noopener" class="hover:text-yellow-400 transition-colors">Terms</a>
+                    <a href="/privacy" target="_blank" rel="noopener" class="hover:text-yellow-400 transition-colors">Privacy</a>
+                    <a href="/safety" target="_blank" rel="noopener" class="hover:text-yellow-400 transition-colors">Safety</a>
+                </div>
             </div>
 
             <!-- STEP 2: PROFILE CREATION -->
@@ -148,11 +165,17 @@
                     </div>
                 </div>
                 <h2 class="text-2xl font-black text-white uppercase tracking-tight mb-2">Create <span class="text-blue-500">Profile</span></h2>
-                <p class="text-sm text-neutral-400 mb-6">Choose a display name to represent you on the radar.</p>
+                <p class="text-sm text-neutral-400 mb-6">Choose a display name to join your local chess scene.</p>
 
                 <div id="profile-error" class="hidden mb-4 text-red-500 text-sm font-bold bg-red-500/10 p-3 rounded-lg border border-red-500/30 break-words"></div>
 
+                <label for="input-username" class="sr-only">Display Name</label>
                 <input type="text" id="input-username" placeholder="Enter Display Name" class="w-full bg-neutral-950 border border-neutral-700 p-3 rounded-xl text-white outline-none focus:border-blue-500 text-sm mb-4 font-bold text-center">
+
+                <label for="input-age-confirmed" class="flex items-start gap-2.5 text-left text-xs text-neutral-300 bg-neutral-950/70 border border-neutral-800 rounded-xl p-3 mb-4 cursor-pointer">
+                    <input type="checkbox" id="input-age-confirmed" class="mt-0.5 h-4 w-4 accent-yellow-500 rounded shrink-0">
+                    <span>I confirm I am at least <strong id="min-age-label">13</strong> years old and agree to the <a href="/terms" target="_blank" rel="noopener" class="text-yellow-400 underline">Terms</a>, <a href="/privacy" target="_blank" rel="noopener" class="text-yellow-400 underline">Privacy Policy</a>, and <a href="/safety" target="_blank" rel="noopener" class="text-yellow-400 underline">Safety Guide</a>.</span>
+                </label>
 
                 <button onclick="app.handleConnect()" id="btn-connect" class="w-full bg-white text-neutral-900 py-3.5 rounded-xl font-bold text-base sm:text-lg hover:bg-neutral-200 transition-colors flex justify-center items-center shadow-md">
                     Enter Arena
@@ -181,6 +204,10 @@
 
     <!-- MAIN APP VIEW -->
     <div id="view-main" class="hidden flex-1 flex flex-col relative z-10 h-full min-h-0">
+        <!-- Free Beta Banner (only visible when ALLOW_FREE_BETA=true) -->
+        <div id="free-beta-banner" class="hidden fixed top-20 left-0 right-0 z-30 bg-green-600/95 text-neutral-950 text-center text-[11px] font-black uppercase tracking-wider py-1 px-3 shadow-md">
+            Free beta – all Pro features unlocked
+        </div>
         <!-- Navigation -->
         <nav class="fixed top-0 w-full z-40 bg-neutral-900/90 backdrop-blur-xl border-b border-neutral-800 shadow-md pointer-events-auto">
             <div class="w-full px-4 sm:px-6">
@@ -195,7 +222,6 @@
                     <div class="flex items-center space-x-3 sm:space-x-4 shrink-0 ml-auto pointer-events-auto">
                         <button onclick="app.setView('arena')" class="relative flex items-center font-bold text-neutral-400 hover:text-white transition-colors shrink-0 px-1 py-2" id="nav-arena-btn" title="3D Arena"><i data-lucide="move-3d" class="h-6 w-6 sm:h-7 sm:w-7 sm:mr-1.5 shrink-0"></i><span class="hidden sm:inline truncate text-base">Arena</span></button>
                         <button onclick="app.setView('radar')" class="relative flex items-center font-bold text-neutral-400 hover:text-white transition-colors shrink-0 px-1 py-2" id="nav-radar-btn" title="Local Radar"><i data-lucide="radar" class="h-6 w-6 sm:h-7 sm:w-7 sm:mr-1.5 shrink-0"></i><span class="hidden sm:inline truncate text-base">Radar</span></button>
-                        <button id="nav-pro-btn" onclick="app.openPremiumPromo()" class="relative flex items-center font-black text-neutral-900 bg-gradient-to-r from-yellow-400 to-yellow-600 hover:from-yellow-300 hover:to-yellow-500 transition-colors shrink-0 px-3 py-1.5 rounded-lg shadow-[0_0_10px_rgba(234,179,8,0.4)] text-xs uppercase tracking-wider" title="Upgrade to PRO"><i data-lucide="sparkles" class="h-4 w-4 sm:mr-1 shrink-0"></i><span class="hidden sm:inline truncate">PRO</span></button>
                         <button onclick="app.openLeaderboard()" class="relative flex items-center font-bold text-neutral-400 hover:text-white transition-colors shrink-0 px-1 py-2" id="nav-leaderboard-btn" title="Leaderboard"><i data-lucide="bar-chart-2" class="h-6 w-6 sm:h-7 sm:w-7 sm:mr-1.5 shrink-0"></i><span class="hidden sm:inline truncate text-base">Ranks</span></button>
                         <button onclick="app.setView('messages')" class="relative flex items-center font-bold text-neutral-400 hover:text-white transition-colors shrink-0 px-1 py-2" id="nav-messages-btn" title="Messages"><i data-lucide="message-square" class="h-6 w-6 sm:h-7 sm:w-7 sm:mr-1.5 shrink-0"></i><span class="hidden sm:inline truncate text-base">Inbox</span><span id="unread-badge" class="hidden absolute -top-1 -right-1 sm:-right-2 bg-red-500 text-white text-[11px] font-black px-2 py-0.5 rounded-full border-2 border-neutral-900">0</span></button>
                         <div onclick="app.openEditor()" id="nav-avatar" class="h-10 w-10 sm:h-12 sm:w-12 rounded-full bg-yellow-500 flex items-center justify-center text-neutral-950 font-black text-lg cursor-pointer shadow-[0_0_15px_rgba(234,179,8,0.4)] hover:scale-105 transition-transform bg-cover bg-center shrink-0 ml-1 sm:ml-2 border-2 border-neutral-800 relative" title="Edit My Profile">M</div>
@@ -256,7 +282,14 @@
             WS_BASE = "ws://127.0.0.1:8000/ws";
         }
 
+        const APP_CONFIG = {
+            appName: 'Chrono Chess',
+            minAge: 13,
+            allowFreeBeta: false,
+            locationExpiryMinutes: 60
+        };
         const GUEST_STORAGE_KEY = 'chronochess_guest_session';
+        const LOCATION_CONSENT_KEY = 'chronochess_location_opt_in';
 
         let ws = null;
         let wsReconnectTimer = null;
@@ -269,12 +302,15 @@
             myProfile: null,
             players: [],
             messages: [],
+            blockedUsers: [],
             currentView: 'loading',
             mainSubView: 'arena',
             selectedPlayer: null,
-            radarFilters: { radius: '0.5', rankedMode: false, customRange: '10' },
+            radarFilters: { radius: '5', rankedMode: false, customRange: '10' },
             premiumPromoOpen: false,
             rankedPromoOpen: false,
+            locationConsentOpen: false,
+            reportModal: null,
             editorData: null,
             activeGame: null,
             pendingGameId: null,
@@ -853,6 +889,19 @@
             return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
         };
 
+        app.getDistanceKm = (lat1, lon1, lat2, lon2) => {
+            const R = 6371.0; const dLat = (lat2 - lat1) * Math.PI / 180; const dLon = (lon2 - lon1) * Math.PI / 180;
+            const a = Math.sin(dLat/2) * Math.sin(dLat/2) + Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon/2) * Math.sin(dLon/2);
+            return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+        };
+
+        app.formatApproxDistance = (km) => {
+            if (km == null || Number.isNaN(km)) return 'Approximate area';
+            if (km < 1) return '< 1 km';
+            const rounded = km < 10 ? Math.max(1, Math.round(km)) : Math.round(km / 5) * 5;
+            return `~${rounded} km`;
+        };
+
         app.showToast = (msg, isError = true) => {
             const existing = document.querySelectorAll('.toast-msg'); for(let t of existing) { if(t.innerText === msg) return; }
             const toast = document.createElement('div');
@@ -887,19 +936,6 @@
             if (state.myProfile.avatar) { avatarEl.style.backgroundImage = `url("${app.escapeAttr(state.myProfile.avatar)}")`; const badge = avatarEl.querySelector('.pro-badge'); avatarEl.innerHTML = ''; if (badge) avatarEl.appendChild(badge); }
             else { avatarEl.style.backgroundImage = 'none'; avatarEl.textContent = (state.myProfile.name || 'M').charAt(0).toUpperCase(); }
 
-            const proBtn = getEl('nav-pro-btn');
-            if (proBtn) {
-                if (state.myProfile.isPremium) {
-                    proBtn.title = 'Chrono Chess PRO Active';
-                    proBtn.innerHTML = '<i data-lucide="check-circle-2" class="h-4 w-4 sm:mr-1 shrink-0"></i><span class="hidden sm:inline truncate">PRO ✓</span>';
-                    proBtn.onclick = () => app.showToast("Chrono Chess PRO is active on your account!", false);
-                } else {
-                    proBtn.title = 'Upgrade to PRO';
-                    proBtn.innerHTML = '<i data-lucide="sparkles" class="h-4 w-4 sm:mr-1 shrink-0"></i><span class="hidden sm:inline truncate">PRO</span>';
-                    proBtn.onclick = () => app.openPremiumPromo();
-                }
-            }
-
             ['messages', 'leaderboard', 'arena', 'radar'].forEach(view => {
                 const btn = getEl(`nav-${view}-btn`);
                 if (btn) {
@@ -916,27 +952,27 @@
         function getFilteredRadarPlayers() {
             if (!state.myProfile || !state.user) return [];
             const isPro = state.myProfile.isPremium;
+            const blockedIds = new Set((state.blockedUsers || []).map(b => b.userId));
             const filtered = state.players.filter(p => {
                 if (!p.isOnline || p.id === state.user.uid) return false;
+                if (p.isBanned || blockedIds.has(p.id)) return false;
                 if (p.isIncognito === true || p.isIncognito === 'true') return false;
                 if (state.radarFilters.rankedMode) {
-                    if (!p.hasRanked) return false;
+                    if (p.isBot) return false;
                     if (Math.abs((p.elo ?? 1200) - (state.myProfile.elo ?? 1200)) > 200) return false;
                 }
                 if (state.myProfile.coords && p.coords && p.coords.lat != null && p.coords.lng != null) {
-                    p.calculatedDistance = app.getDistance(state.myProfile.coords.lat, state.myProfile.coords.lng, p.coords.lat, p.coords.lng);
-                    if (!isPro) {
-                        if (p.calculatedDistance > 0.5) return false;
-                    } else {
-                        const limit = state.radarFilters.customRange;
-                        if (limit !== 'any' && p.calculatedDistance > parseFloat(limit)) return false;
-                    }
+                    p.calculatedDistanceKm = app.getDistanceKm(state.myProfile.coords.lat, state.myProfile.coords.lng, p.coords.lat, p.coords.lng);
+                    p.calculatedDistance = p.calculatedDistanceKm * 0.621371;
+                    const limitKm = state.radarFilters.customRange === 'any' ? null : parseFloat(state.radarFilters.customRange) * 1.60934;
+                    if (limitKm !== null && p.calculatedDistanceKm > limitKm) return false;
                 } else {
+                    p.calculatedDistanceKm = null;
                     p.calculatedDistance = 0;
                 }
                 return true;
             });
-            filtered.sort((a, b) => a.calculatedDistance - b.calculatedDistance);
+            filtered.sort((a, b) => (a.calculatedDistanceKm ?? 9999) - (b.calculatedDistanceKm ?? 9999));
             return filtered;
         }
 
@@ -953,20 +989,32 @@
             players.forEach(p => {
                 if (!p.coords || p.coords.lat == null || p.coords.lng == null) return;
                 const rankInfo = app.getRank(p.elo);
-                const ringClass = p.isPremium ? 'border-yellow-400' : (p.hasRanked ? rankInfo.border : 'border-blue-500');
+                const strokeColor = p.isBot ? '#a3a3a3' : (p.isPremium ? '#facc15' : '#3b82f6');
+                // Draw approximate-area circle (~650m radius) instead of a precise point pin
+                const areaCircle = L.circle([p.coords.lat, p.coords.lng], {
+                    radius: 650,
+                    color: strokeColor,
+                    fillColor: strokeColor,
+                    fillOpacity: 0.16,
+                    weight: 2,
+                    dashArray: '4 4'
+                }).addTo(window.radarPlayerLayer);
+                areaCircle.on('click', () => setTimeout(() => app.selectPlayer(p.id), 0));
+
+                const ringClass = p.isBot ? 'border-neutral-400' : (p.isPremium ? 'border-yellow-400' : rankInfo.border);
                 const safeAvatar = app.escapeAttr(p.avatar);
                 const safeName = app.escapeAttr(p.name);
                 const safeElo = app.escapeAttr(p.elo ?? 1200);
+                const botBadge = p.isBot ? '<span class="ml-1 px-1 rounded bg-neutral-700 text-[8px] text-neutral-200">BOT</span>' : '';
                 const playerPin = L.divIcon({
                     className: 'bg-transparent border-0',
-                    html: `<div class="relative flex flex-col items-center cursor-pointer group" title="${safeName} (ELO ${safeElo})">
-                        <div class="w-10 h-10 rounded-full border-2 ${ringClass} bg-neutral-950 overflow-hidden shadow-xl group-hover:scale-110 transition-transform">
+                    html: `<div class="relative flex flex-col items-center cursor-pointer group" title="${safeName} (Approximate area • ELO ${safeElo})">
+                        <div class="w-9 h-9 rounded-full border-2 ${ringClass} bg-neutral-950 overflow-hidden shadow-xl group-hover:scale-110 transition-transform">
                             <img src="${safeAvatar}" alt="${safeName}" class="w-full h-full object-cover" />
                         </div>
-                        <div class="w-3 h-3 bg-green-500 border-2 border-neutral-950 rounded-full absolute -top-0.5 -right-0.5"></div>
-                        <span class="mt-0.5 px-1.5 py-0.5 rounded bg-neutral-950/90 border border-neutral-700 text-[9px] font-black text-white whitespace-nowrap shadow-md">${safeName}</span>
+                        <span class="mt-0.5 px-1.5 py-0.5 rounded bg-neutral-950/90 border border-neutral-700 text-[9px] font-black text-white whitespace-nowrap shadow-md flex items-center">${safeName}${botBadge}</span>
                     </div>`,
-                    iconSize: [44, 54],
+                    iconSize: [44, 52],
                     iconAnchor: [22, 22]
                 });
                 const m = L.marker([p.coords.lat, p.coords.lng], { icon: playerPin }).addTo(window.radarPlayerLayer);
@@ -977,21 +1025,19 @@
         function initRadarMap() {
             if (window.radarMapInstance) { window.radarMapInstance.remove(); window.radarMapInstance = null; window.radarPlayerLayer = null; }
             const mapEl = getEl('radar-map'); if (!mapEl) return;
-            let lat = state.myProfile?.coords?.lat; let lng = state.myProfile?.coords?.lng; let initialZoom = (lat !== undefined && lng !== undefined) ? 14 : 2;
+            let lat = state.myProfile?.coords?.lat; let lng = state.myProfile?.coords?.lng; let initialZoom = (lat !== undefined && lng !== undefined) ? 13 : 2;
             window.radarMapInstance = L.map('radar-map', { zoomControl: false, attributionControl: false }).setView([lat || 20, lng || 0], initialZoom);
             L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(window.radarMapInstance);
-            const blueDot = L.divIcon({ className: 'bg-transparent border-0', html: `<div class="relative flex items-center justify-center"><div class="absolute w-12 h-12 bg-blue-500/30 rounded-full gps-pulse"></div><div class="absolute w-8 h-8 bg-blue-500/40 rounded-full animate-ping" style="animation-duration: 3s;"></div><div class="w-5 h-5 bg-white rounded-full flex items-center justify-center shadow-lg border border-blue-600 relative z-10"><div class="w-3 h-3 bg-blue-500 rounded-full"></div></div></div>`, iconSize: [24, 24], iconAnchor: [12, 12] });
-            let marker; if (lat !== undefined && lng !== undefined) marker = L.marker([lat, lng], {icon: blueDot}).addTo(window.radarMapInstance);
-            renderRadarPlayerMarkers();
-            if (navigator.geolocation) {
-                navigator.geolocation.getCurrentPosition((pos) => {
-                    const liveLat = pos.coords.latitude; const liveLng = pos.coords.longitude;
-                    if (!window.radarMapInstance) return;
-                    window.radarMapInstance.setView([liveLat, liveLng], 14);
-                    if (marker) marker.setLatLng([liveLat, liveLng]); else marker = L.marker([liveLat, liveLng], {icon: blueDot}).addTo(window.radarMapInstance);
-                    if (state.myProfile && !state.myProfile.coords) app.patchProfile({ coords: { lat: liveLat, lng: liveLng } });
-                }, () => console.warn("Location unavailable."), { enableHighAccuracy: true });
+            if (lat !== undefined && lng !== undefined) {
+                L.circle([lat, lng], {
+                    radius: 650,
+                    color: '#60a5fa',
+                    fillColor: '#3b82f6',
+                    fillOpacity: 0.14,
+                    weight: 2
+                }).addTo(window.radarMapInstance);
             }
+            renderRadarPlayerMarkers();
         }
 
         function renderMainContent() {
@@ -1819,17 +1865,17 @@
             ctx.fillStyle = '#0a0a0a'; ctx.fillRect(0, 0, 512, 384);
             const gradient = ctx.createLinearGradient(0, 0, 512, 0);
             gradient.addColorStop(0, '#facc15'); gradient.addColorStop(1, '#ca8a04');
-            ctx.fillStyle = gradient; ctx.font = '900 36px sans-serif'; ctx.textAlign = 'center';
-            ctx.fillText('CHRONO CHESS PRO', 256, 60);
+            ctx.fillStyle = gradient; ctx.font = '900 34px sans-serif'; ctx.textAlign = 'center';
+            ctx.fillText(APP_CONFIG.appName.toUpperCase(), 256, 60);
             ctx.fillStyle = '#444'; ctx.fillRect(50, 80, 412, 2);
-            ctx.textAlign = 'left'; ctx.font = 'bold 24px sans-serif';
-            const features = ["✔️ Unlimited Matches", "✔️ City-Wide Radar", "✔️ Host Tournaments", "✔️ Incognito Mode", "✔️ Premium Badges"];
+            ctx.textAlign = 'left'; ctx.font = 'bold 23px sans-serif';
+            const features = ["• Free Ranked ELO", "• Local Chess Radar", "• ~1 km Area Privacy", "• In-Person Clock", "• 3D & 2D Boards"];
             features.forEach((feat, i) => {
-                ctx.fillStyle = '#22c55e'; ctx.fillText(feat.split(' ')[0], 70, 140 + i * 45);
-                ctx.fillStyle = '#ffffff'; ctx.fillText(feat.substring(2), 110, 140 + i * 45);
+                ctx.fillStyle = '#facc15'; ctx.fillText(feat.split(' ')[0], 68, 140 + i * 44);
+                ctx.fillStyle = '#ffffff'; ctx.fillText(feat.substring(2), 96, 140 + i * 44);
             });
             ctx.fillStyle = '#facc15'; ctx.textAlign = 'center'; ctx.font = 'bold 20px sans-serif';
-            ctx.fillText('Upgrade Today to Unlock!', 256, 350);
+            ctx.fillText('Find Chess Near You', 256, 352);
 
             const screenTexture = new THREE.CanvasTexture(canvas);
             screenTexture.colorSpace = THREE.SRGBColorSpace;
@@ -2699,10 +2745,73 @@
             if (state.rankedPromoOpen) html += templateRankedPromo();
             if (state.premiumPromoOpen) html += templatePremiumPromo();
             if (state.promotionPending) html += templatePromotionModal();
+            if (state.locationConsentOpen) html += templateLocationConsentModal();
+            if (state.reportModal) html += templateReportModal();
             getEl('modals-container').innerHTML = html;
             if (state.activeChat) { const chatBox = getEl('chat-scroll-box'); if (chatBox) chatBox.scrollTop = chatBox.scrollHeight; }
             if (activeId) { const el = getEl(activeId); if (el) { el.focus(); if (selectionStart !== null && selectionEnd !== null) { try { el.setSelectionRange(selectionStart, selectionEnd); } catch(e) {} } } }
             renderIcons();
+        }
+
+        function templateLocationConsentModal() {
+            return `
+                <div class="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-neutral-950/90 backdrop-blur-md pointer-events-auto" role="dialog" aria-modal="true" aria-labelledby="loc-consent-title">
+                    <div class="bg-neutral-900 border border-blue-500/40 rounded-3xl w-full max-w-md p-6 sm:p-7 shadow-2xl text-center">
+                        <div class="w-16 h-16 bg-blue-500/15 border border-blue-500/30 rounded-2xl flex items-center justify-center mx-auto mb-4">
+                            <i data-lucide="shield-check" class="w-8 h-8 text-blue-400"></i>
+                        </div>
+                        <h3 id="loc-consent-title" class="text-xl font-black text-white uppercase tracking-wide mb-2">Share Your Approximate Area?</h3>
+                        <p class="text-sm text-neutral-300 mb-4 leading-relaxed">
+                            To help you find nearby chess players, we request your browser location. <strong>We never show your exact coordinates</strong> — other players only see an approximate ~1 km area circle.
+                        </p>
+                        <ul class="text-left text-xs text-neutral-400 bg-neutral-950 border border-neutral-800 rounded-xl p-4 mb-5 space-y-2">
+                            <li class="flex items-start gap-2"><i data-lucide="check" class="w-4 h-4 text-green-400 shrink-0 mt-0.5"></i><span>Coordinates are snapped to a ~1 km grid with a private offset.</span></li>
+                            <li class="flex items-start gap-2"><i data-lucide="check" class="w-4 h-4 text-green-400 shrink-0 mt-0.5"></i><span>Your location is cleared automatically when you go offline or after inactivity.</span></li>
+                            <li class="flex items-start gap-2"><i data-lucide="check" class="w-4 h-4 text-green-400 shrink-0 mt-0.5"></i><span>You can toggle <strong>Hide me from the map</strong> anytime for free.</span></li>
+                        </ul>
+                        <button onclick="app.confirmLocationOptIn()" id="btn-confirm-location" class="w-full bg-blue-600 hover:bg-blue-500 text-white font-black py-3.5 rounded-xl uppercase tracking-wide transition-colors mb-2.5">Share Approximate Area</button>
+                        <button onclick="app.cancelLocationOptIn()" class="w-full text-xs font-bold text-neutral-400 hover:text-white uppercase tracking-wider py-2 transition-colors">Not Now — Stay Offline</button>
+                    </div>
+                </div>
+            `;
+        }
+
+        function templateReportModal() {
+            const rm = state.reportModal;
+            if (!rm) return '';
+            const reasons = [
+                { val: 'harassment', label: 'Harassment or abusive behaviour' },
+                { val: 'inappropriate_profile', label: 'Inappropriate profile' },
+                { val: 'no_show', label: 'No-show at in-person meetup' },
+                { val: 'cheating_false_result', label: 'Cheating or false match result' },
+                { val: 'other', label: 'Other' }
+            ];
+            return `
+                <div class="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-neutral-950/90 backdrop-blur-md pointer-events-auto" role="dialog" aria-modal="true" aria-labelledby="report-modal-title">
+                    <div class="bg-neutral-900 border border-red-500/40 rounded-3xl w-full max-w-md shadow-2xl overflow-hidden">
+                        <div class="p-5 border-b border-neutral-800 flex justify-between items-center bg-neutral-950">
+                            <h3 id="report-modal-title" class="text-lg font-black text-white uppercase tracking-wide flex items-center gap-2"><i data-lucide="flag" class="w-5 h-5 text-red-400"></i> Report ${app.clean(rm.targetName)}</h3>
+                            <button onclick="app.closeReportModal()" aria-label="Close report dialog" class="text-neutral-500 hover:text-white bg-neutral-800 rounded-full p-1"><i data-lucide="x" class="h-4 w-4"></i></button>
+                        </div>
+                        <div class="p-5 space-y-4">
+                            <div>
+                                <label for="report-reason" class="block text-xs font-bold text-neutral-400 mb-1.5 uppercase">Reason</label>
+                                <select id="report-reason" onchange="app.updateReportModal('reason', this.value)" class="w-full bg-neutral-950 border border-neutral-700 p-3 rounded-xl text-white text-sm outline-none focus:border-red-500">
+                                    ${reasons.map(r => `<option value="${r.val}" ${rm.reason === r.val ? 'selected' : ''}>${r.label}</option>`).join('')}
+                                </select>
+                            </div>
+                            <div>
+                                <label for="report-details" class="block text-xs font-bold text-neutral-400 mb-1.5 uppercase">Details (optional)</label>
+                                <textarea id="report-details" rows="3" oninput="app.updateReportModal('details', this.value)" placeholder="Share any context that helps moderators review..." class="w-full bg-neutral-950 border border-neutral-700 p-3 rounded-xl text-white text-sm outline-none focus:border-red-500 resize-none">${app.escapeAttr(rm.details || '')}</textarea>
+                            </div>
+                            <div class="flex gap-3 pt-1">
+                                <button onclick="app.closeReportModal()" class="flex-1 bg-neutral-800 hover:bg-neutral-700 text-white font-bold py-3 rounded-xl text-sm uppercase">Cancel</button>
+                                <button onclick="app.submitReport()" id="btn-submit-report" class="flex-1 bg-red-600 hover:bg-red-500 text-white font-black py-3 rounded-xl text-sm uppercase">Submit Report</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            `;
         }
 
         function templatePromotionModal() {
@@ -2733,60 +2842,70 @@
         }
 
         function templatePremiumPromo() {
+            if (!APP_CONFIG.billingEnabled) return '';
+            const tiers = APP_CONFIG.tiers || {
+                free: { name: 'Free', priceLabel: '$0', features: ['3D online & local chess play', 'Free Ranked ELO & leaderboards', 'Approximate-area Radar (~1 km)', 'Hide me from the map', 'Block & report tools'] },
+                pro: { name: 'Pro', priceLabel: '$4.99/mo', features: ['Everything in Free', 'Pro supporter badge'] },
+                organizer: { name: 'Organizer', priceLabel: '$19.99/mo', features: ['Everything in Pro', 'Community supporter tier'] }
+            };
+            const currentTier = state.myProfile?.tier || 'free';
+            const isBeta = !!APP_CONFIG.allowFreeBeta;
             return `
-                <div class="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-neutral-950/90 backdrop-blur-md pointer-events-auto">
-                    <div class="bg-neutral-900 border border-yellow-500/50 rounded-3xl w-full max-w-sm flex flex-col shadow-[0_0_30px_rgba(234,179,8,0.2)] relative overflow-hidden text-center">
-                        <div class="absolute top-0 right-0 w-full h-full bg-yellow-500/10 blur-3xl pointer-events-none"></div>
-                        <div class="p-6 sm:p-8 flex-1 relative z-10">
-                            <div class="w-20 h-20 bg-gradient-to-br from-yellow-400 to-yellow-600 rounded-full flex items-center justify-center mx-auto mb-6 shrink-0 shadow-[0_0_20px_rgba(234,179,8,0.5)]"><i data-lucide="sparkles" class="h-10 w-10 text-neutral-900"></i></div>
-                            <h3 class="text-2xl font-black text-white mb-2 uppercase tracking-wide">Chrono Chess <span class="text-yellow-500">PRO</span></h3>
-                            <p class="text-sm text-neutral-400 mb-6">Unlock the ultimate radar experience with our premium monthly subscription.</p>
-                            <div class="text-left bg-neutral-950 border border-neutral-800 rounded-xl p-4 mb-6">
-                                <ul class="text-xs sm:text-sm text-neutral-300 space-y-3 mb-4 max-h-48 overflow-y-auto pr-2">
-                                    <li class="flex items-start"><i data-lucide="check" class="h-4 w-4 text-green-500 mr-2 shrink-0 mt-0.5"></i> <span><strong>Unlimited Matches</strong> - No daily request caps</span></li>
-                                    <li class="flex items-start"><i data-lucide="check" class="h-4 w-4 text-green-500 mr-2 shrink-0 mt-0.5"></i> <span><strong>City-Wide Radar</strong> - See players anywhere in your city</span></li>
-                                    <li class="flex items-start"><i data-lucide="check" class="h-4 w-4 text-green-500 mr-2 shrink-0 mt-0.5"></i> <span><strong>Host Tournaments</strong> - Create and broadcast local events</span></li>
-                                    <li class="flex items-start"><i data-lucide="check" class="h-4 w-4 text-green-500 mr-2 shrink-0 mt-0.5"></i> <span><strong>Incognito Mode</strong> - Browse the radar invisibly</span></li>
-                                </ul>
-                                <div class="flex justify-between items-center pt-3 border-t border-neutral-800"><span class="text-neutral-500 font-bold text-sm line-through decoration-red-500/50">$9.99/mo</span><span class="text-green-400 font-black text-lg animate-pulse">FREE (Beta)</span></div>
+                <div class="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-neutral-950/90 backdrop-blur-md pointer-events-auto overflow-y-auto" role="dialog" aria-modal="true" aria-labelledby="plans-modal-title">
+                    <div class="bg-neutral-900 border border-yellow-500/40 rounded-3xl w-full max-w-2xl flex flex-col shadow-2xl relative overflow-hidden my-auto">
+                        <div class="p-5 sm:p-6 border-b border-neutral-800 flex justify-between items-center bg-neutral-950">
+                            <div>
+                                <h3 id="plans-modal-title" class="text-xl sm:text-2xl font-black text-white uppercase tracking-wide">${app.clean(APP_CONFIG.appName)} <span class="text-yellow-500">Plans</span></h3>
+                                <p class="text-xs text-neutral-400 mt-0.5">Ranked play, leaderboards, radar, hiding from the map, and matchmaking are always free.</p>
                             </div>
-                            <button onclick="app.simulatePremiumPurchase()" id="btn-buy-premium" class="w-full bg-gradient-to-r from-yellow-400 to-yellow-600 text-neutral-950 py-4 rounded-xl font-black text-lg hover:from-yellow-300 hover:to-yellow-500 uppercase tracking-wide transition-colors shadow-[0_0_15px_rgba(234,179,8,0.4)] mb-3">Claim Beta Premium</button>
-                            <button onclick="app.closePremiumPromo()" class="w-full text-xs font-bold text-neutral-500 hover:text-white uppercase tracking-wider py-2 transition-colors">Maybe Later</button>
+                            <button onclick="app.closePremiumPromo()" aria-label="Close plans dialog" class="text-neutral-400 hover:text-white bg-neutral-800 rounded-full p-2"><i data-lucide="x" class="w-4 h-4"></i></button>
+                        </div>
+                        <div class="p-5 sm:p-6 space-y-4">
+                            ${isBeta ? `<div class="bg-green-500/15 border border-green-500/40 text-green-300 rounded-xl px-4 py-3 text-xs font-black uppercase tracking-wider text-center">Free beta – all Pro features unlocked automatically</div>` : ''}
+                            <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                                ${['free', 'pro', 'organizer'].map(key => {
+                                    const t = tiers[key];
+                                    if (!t) return '';
+                                    const active = currentTier === key;
+                                    const highlight = key === 'pro' ? 'border-yellow-500/50 bg-yellow-500/5' : 'border-neutral-800 bg-neutral-950';
+                                    return `
+                                        <div class="rounded-2xl border ${highlight} p-4 flex flex-col justify-between">
+                                            <div>
+                                                <div class="flex items-center justify-between mb-1">
+                                                    <h4 class="font-black text-white text-base uppercase">${app.clean(t.name)}</h4>
+                                                    ${active ? '<span class="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-green-500/20 text-green-400">Active</span>' : ''}
+                                                </div>
+                                                <div class="text-2xl font-black text-yellow-400 mb-3">${app.clean(t.priceLabel)}</div>
+                                                <ul class="text-xs text-neutral-300 space-y-2 mb-4">
+                                                    ${(t.features || []).map(f => `<li class="flex items-start gap-1.5"><i data-lucide="check" class="w-3.5 h-3.5 text-green-400 shrink-0 mt-0.5"></i><span>${app.clean(f)}</span></li>`).join('')}
+                                                </ul>
+                                            </div>
+                                            ${key === 'free'
+                                                ? `<div class="text-center text-[11px] font-bold text-neutral-500 uppercase py-2">Included for all players</div>`
+                                                : (active
+                                                    ? (state.myProfile?.hasBillingCustomer
+                                                        ? `<button onclick="app.openBillingPortal()" class="w-full bg-neutral-800 hover:bg-neutral-700 text-white font-bold py-2.5 rounded-xl text-xs uppercase">Manage Billing</button>`
+                                                        : `<div class="text-center text-xs font-black text-green-400 uppercase py-2">Unlocked</div>`)
+                                                    : (isBeta && key === 'pro'
+                                                        ? `<div class="text-center text-xs font-black text-green-400 uppercase py-2">Unlocked in Beta</div>`
+                                                        : `<button onclick="app.startCheckout('${key}')" id="btn-checkout-${key}" class="w-full ${key === 'pro' ? 'bg-yellow-500 hover:bg-yellow-400 text-neutral-950' : 'bg-blue-600 hover:bg-blue-500 text-white'} font-black py-2.5 rounded-xl text-xs uppercase transition-colors">Subscribe (${app.clean(t.priceLabel)})</button>`))}
+                                        </div>
+                                    `;
+                                }).join('')}
+                            </div>
                         </div>
                     </div>
                 </div>
             `;
         }
 
-        function templateRankedPromo() {
-            return `
-                <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-neutral-950/80 backdrop-blur-md pointer-events-auto">
-                    <div class="bg-neutral-900 border border-neutral-800 rounded-3xl w-full max-w-sm flex flex-col shadow-2xl relative overflow-hidden text-center">
-                        <div class="absolute top-0 right-0 w-full h-full bg-yellow-500/5 blur-3xl pointer-events-none"></div>
-                        <div class="p-6 sm:p-8 flex-1 relative z-10">
-                            <div class="w-20 h-20 bg-yellow-500/10 border border-yellow-500/30 rounded-full flex items-center justify-center mx-auto mb-6 shrink-0 shadow-[0_0_20px_rgba(234,179,8,0.2)]"><i data-lucide="trophy" class="h-10 w-10 text-yellow-500"></i></div>
-                            <h3 class="text-2xl font-black text-white mb-2 uppercase tracking-wide">Ranked Mode</h3>
-                            <p class="text-sm text-neutral-400 mb-6">Unlock competitive matchmaking and play verified Trophy games on the radar.</p>
-                            <div class="text-left bg-neutral-950 border border-neutral-800 rounded-xl p-4 mb-6">
-                                <ul class="text-sm text-neutral-300 space-y-2 mb-4">
-                                    <li class="flex items-center"><i data-lucide="check" class="h-4 w-4 text-green-500 mr-2 shrink-0"></i> Local City Leaderboards</li>
-                                    <li class="flex items-center"><i data-lucide="check" class="h-4 w-4 text-green-500 mr-2 shrink-0"></i> Strict 1v1 Matchmaking</li>
-                                </ul>
-                                <div class="flex justify-between items-center pt-3 border-t border-neutral-800"><div class="flex flex-col"><span class="text-neutral-400 font-bold text-[10px] uppercase">One-time Upgrade</span><span class="text-white font-black text-lg text-yellow-500">$4.99</span></div><div class="text-right"><span class="text-green-500 font-bold text-xs uppercase animate-pulse">Or FREE with PRO</span></div></div>
-                            </div>
-                            <button onclick="app.simulateRankedPurchase()" id="btn-buy-ranked" class="w-full bg-yellow-500 text-neutral-950 py-4 rounded-xl font-black text-lg hover:bg-yellow-400 uppercase tracking-wide transition-colors shadow-[0_0_15px_rgba(234,179,8,0.3)] mb-3">Unlock Now</button>
-                            <button onclick="app.closeRankedPromo()" class="w-full text-xs font-bold text-neutral-500 hover:text-white uppercase tracking-wider py-2 transition-colors mb-2">Maybe Later</button>
-                            <div class="mt-4 pt-4 border-t border-neutral-800 text-center"><button onclick="app.closeRankedPromo(); app.openPremiumPromo();" class="bg-gradient-to-r from-yellow-400 to-yellow-600 text-neutral-900 text-xs font-black py-2 px-4 rounded-lg uppercase tracking-wider flex items-center justify-center w-full hover:from-yellow-300 hover:to-yellow-500 transition-colors shadow-md"><i data-lucide="sparkles" class="w-4 h-4 mr-2"></i> Claim PRO for Free</button></div>
-                        </div>
-                    </div>
-                </div>
-            `;
-        }
+        function templateRankedPromo() { return ''; }
 
         function templateLeaderboard() {
-            let rankedPlayers = state.players.filter(p => p.hasRanked && ((p.isIncognito !== true && p.isIncognito !== 'true') || p.id === state.user.uid));
-            if (state.myProfile && state.myProfile.hasRanked && !rankedPlayers.some(p => p.id === state.user.uid)) rankedPlayers.push(state.myProfile);
-            rankedPlayers.sort((a, b) => b.elo - a.elo);
+            const blockedIds = new Set((state.blockedUsers || []).map(b => b.userId));
+            let rankedPlayers = state.players.filter(p => !p.isBot && !p.isBanned && !blockedIds.has(p.id) && ((p.isIncognito !== true && p.isIncognito !== 'true') || p.id === state.user.uid));
+            if (state.myProfile && !state.myProfile.isBot && !state.myProfile.isBanned && !rankedPlayers.some(p => p.id === state.user.uid)) rankedPlayers.push(state.myProfile);
+            rankedPlayers.sort((a, b) => (b.elo ?? 1200) - (a.elo ?? 1200));
             let listHTML = '';
             if (rankedPlayers.length === 0) { listHTML = `<div class="p-8 text-center text-neutral-500">No ranked players found in this area. Toggle Ranked on the Radar to be the first!</div>`; }
             else {
@@ -2832,15 +2951,15 @@
                 </div>
                 <div class="relative z-20 flex flex-col h-full min-h-0 w-full justify-between pointer-events-none">
             `;
-            if (!isOnline) {
+                if (!isOnline) {
                 html += `
                     <div class="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 pointer-events-auto">
-                        <button onclick="app.goOnline()" class="w-32 h-32 rounded-full bg-blue-600 border-4 border-blue-500/30 text-white font-black text-4xl shadow-[0_0_50px_rgba(37,99,235,0.5)] flex items-center justify-center hover:scale-105 transition-transform uppercase tracking-wider relative group">GO<div class="absolute inset-0 rounded-full border-2 border-blue-400 group-hover:animate-ping opacity-50"></div></button>
+                        <button onclick="app.requestLocationOptIn()" class="w-32 h-32 rounded-full bg-blue-600 border-4 border-blue-500/30 text-white font-black text-4xl shadow-[0_0_50px_rgba(37,99,235,0.5)] flex items-center justify-center hover:scale-105 transition-transform uppercase tracking-wider relative group">GO<div class="absolute inset-0 rounded-full border-2 border-blue-400 group-hover:animate-ping opacity-50"></div></button>
                     </div>
                     <div class="mt-auto mb-4 sm:mb-6 px-4 w-full pointer-events-none">
                         <div class="pointer-events-auto bg-neutral-900/90 backdrop-blur-md border border-neutral-800 text-white rounded-3xl p-5 shadow-2xl flex justify-between items-center w-full max-w-lg mx-auto">
-                            <div class="flex-1 mr-4 overflow-hidden min-w-0"><h3 class="font-black text-lg sm:text-xl flex items-center truncate">You're offline</h3><p class="text-xs sm:text-sm text-neutral-400 flex items-center mt-1 truncate min-w-0"><i data-lucide="map-pin" class="h-4 w-4 mr-1 text-blue-500 shrink-0"></i> <span class="truncate">${loc}</span></p></div>
-                            <button onclick="app.openEditor()" class="p-3 sm:p-4 bg-neutral-800 rounded-full hover:bg-neutral-700 transition-colors border border-neutral-700 shrink-0"><i data-lucide="settings" class="h-5 w-5 text-neutral-400 shrink-0"></i></button>
+                            <div class="flex-1 mr-4 overflow-hidden min-w-0"><h3 class="font-black text-lg sm:text-xl flex items-center truncate">You're offline</h3><p class="text-xs sm:text-sm text-neutral-400 flex items-center mt-1 truncate min-w-0"><i data-lucide="map-pin" class="h-4 w-4 mr-1 text-blue-500 shrink-0"></i> <span class="truncate">${loc} • Approximate area only</span></p></div>
+                            <button onclick="app.openEditor()" aria-label="Open profile and safety settings" class="p-3 sm:p-4 bg-neutral-800 rounded-full hover:bg-neutral-700 transition-colors border border-neutral-700 shrink-0"><i data-lucide="settings" class="h-5 w-5 text-neutral-400 shrink-0"></i></button>
                         </div>
                     </div>
                 `;
@@ -2852,24 +2971,21 @@
                             <button onclick="app.setRankedMode(false)" class="flex-1 ${!state.radarFilters.rankedMode ? 'bg-neutral-700 text-white shadow-md' : 'text-neutral-500 hover:text-white'} px-4 py-2 rounded-full text-xs sm:text-sm font-bold transition-all uppercase tracking-wider">Casual</button>
                             <button onclick="app.setRankedMode(true)" class="flex-1 ${state.radarFilters.rankedMode ? 'bg-yellow-500 text-neutral-950 shadow-md' : 'text-neutral-500 hover:text-white'} px-4 py-2 rounded-full text-xs sm:text-sm font-black transition-all flex items-center justify-center uppercase tracking-wider"><i data-lucide="trophy" class="w-4 h-4 mr-1.5 shrink-0"></i> Ranked</button>
                         </div>
-                        ${isPro ? `
-                        <div class="bg-neutral-900/90 backdrop-blur-md border border-yellow-500/30 text-yellow-500 px-3 py-1.5 rounded-xl shadow-[0_0_15px_rgba(234,179,8,0.15)] flex items-center justify-between w-full mt-1"><div class="flex items-center text-[10px] sm:text-xs font-bold uppercase tracking-wider"><i data-lucide="sparkles" class="h-3 w-3 mr-1.5 shrink-0"></i> <span class="truncate">PRO Radar Range</span></div><select onchange="app.setCustomRange(this.value)" class="bg-neutral-950 text-white text-[10px] sm:text-xs font-black uppercase border border-neutral-700 rounded p-1 outline-none ml-2"><option value="1" ${state.radarFilters.customRange === '1' ? 'selected' : ''}>1 Mile</option><option value="5" ${state.radarFilters.customRange === '5' ? 'selected' : ''}>5 Miles</option><option value="10" ${state.radarFilters.customRange === '10' ? 'selected' : ''}>10 Miles</option><option value="25" ${state.radarFilters.customRange === '25' ? 'selected' : ''}>25 Miles</option><option value="50" ${state.radarFilters.customRange === '50' ? 'selected' : ''}>50 Miles</option><option value="any" ${state.radarFilters.customRange === 'any' ? 'selected' : ''}>City-Wide</option></select></div>
-                        ` : `<div class="bg-blue-900/80 backdrop-blur-md border border-blue-500/50 text-blue-100 px-6 py-2 rounded-full text-[10px] sm:text-xs font-black shadow-[0_0_20px_rgba(37,99,235,0.3)] flex items-center uppercase tracking-wide whitespace-nowrap cursor-pointer hover:bg-blue-800/90 transition-colors mt-2" onclick="app.openPremiumPromo()"><span class="relative flex h-2 w-2 mr-2 shrink-0"><span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75"></span><span class="relative inline-flex rounded-full h-2 w-2 bg-blue-500"></span></span><i data-lucide="footprints" class="h-3 w-3 mr-1 text-blue-400 opacity-80 shrink-0"></i> <span class="truncate">&lt;10 Min Walk</span> <i data-lucide="lock" class="h-3 w-3 ml-2 text-neutral-400"></i></div>`}
+                        <div class="bg-neutral-900/90 backdrop-blur-md border border-blue-500/30 text-blue-300 px-3 py-1.5 rounded-xl shadow-[0_0_15px_rgba(37,99,235,0.15)] flex items-center justify-between w-full mt-1"><div class="flex items-center text-[10px] sm:text-xs font-bold uppercase tracking-wider"><i data-lucide="radar" class="h-3 w-3 mr-1.5 shrink-0"></i> <span class="truncate">Radar Radius</span></div><select aria-label="Radar radius filter" onchange="app.setCustomRange(this.value)" class="bg-neutral-950 text-white text-[10px] sm:text-xs font-black uppercase border border-neutral-700 rounded p-1 outline-none ml-2"><option value="2" ${state.radarFilters.customRange === '2' ? 'selected' : ''}>~3 km</option><option value="5" ${state.radarFilters.customRange === '5' ? 'selected' : ''}>~8 km</option><option value="10" ${state.radarFilters.customRange === '10' ? 'selected' : ''}>~15 km</option><option value="25" ${state.radarFilters.customRange === '25' ? 'selected' : ''}>~40 km</option><option value="any" ${state.radarFilters.customRange === 'any' ? 'selected' : ''}>Global</option></select></div>
                     </div>
                     <div class="mt-auto flex flex-col gap-3 sm:gap-4 pb-4 sm:pb-6 z-20 pointer-events-none">
                         <div class="pointer-events-auto w-full overflow-x-auto flex gap-4 px-4 snap-x snap-mandatory scrollbar-hide shrink-0">
                 `;
                 if (filtered.length === 0) {
-                     html += `<div class="w-full flex justify-center px-4 shrink-0 snap-center pointer-events-none"><div class="bg-neutral-900/95 backdrop-blur-xl border ${state.radarFilters.rankedMode ? 'border-yellow-500/50' : 'border-blue-500/50'} rounded-full px-6 py-3 sm:py-4 shadow-2xl flex items-center gap-4 relative overflow-hidden pointer-events-auto max-w-md w-full sm:w-auto transition-colors"><div class="relative flex items-center justify-center shrink-0"><i data-lucide="radar" class="h-6 w-6 sm:h-8 sm:w-8 ${state.radarFilters.rankedMode ? 'text-yellow-500' : 'text-blue-500'} relative z-10 animate-spin" style="animation-duration: 3s;"></i><div class="absolute inset-0 ${state.radarFilters.rankedMode ? 'bg-yellow-500' : 'bg-blue-500'} rounded-full animate-ping opacity-30"></div></div><div class="flex-1 min-w-0 text-left"><h3 class="font-black text-white text-sm sm:text-base leading-tight truncate">${state.radarFilters.rankedMode ? 'Scanning for Rivals' : 'Scanning Area'}</h3><p class="text-[10px] sm:text-xs text-neutral-400 truncate">${state.radarFilters.rankedMode ? 'Searching Trophy range ±200...' : (isPro ? 'Searching your selected radius...' : 'Waiting for local players...')}</p></div></div></div>`;
+                     html += `<div class="w-full flex justify-center px-4 shrink-0 snap-center pointer-events-none"><div class="bg-neutral-900/95 backdrop-blur-xl border ${state.radarFilters.rankedMode ? 'border-yellow-500/50' : 'border-blue-500/50'} rounded-full px-6 py-3 sm:py-4 shadow-2xl flex items-center gap-4 relative overflow-hidden pointer-events-auto max-w-md w-full sm:w-auto transition-colors"><div class="relative flex items-center justify-center shrink-0"><i data-lucide="radar" class="h-6 w-6 sm:h-8 sm:w-8 ${state.radarFilters.rankedMode ? 'text-yellow-500' : 'text-blue-500'} relative z-10 animate-spin" style="animation-duration: 3s;"></i><div class="absolute inset-0 ${state.radarFilters.rankedMode ? 'bg-yellow-500' : 'bg-blue-500'} rounded-full animate-ping opacity-30"></div></div><div class="flex-1 min-w-0 text-left"><h3 class="font-black text-white text-sm sm:text-base leading-tight truncate">${state.radarFilters.rankedMode ? 'Scanning for Rivals' : 'Scanning Area'}</h3><p class="text-[10px] sm:text-xs text-neutral-400 truncate">${state.radarFilters.rankedMode ? 'Searching rating range ±200...' : 'Waiting for players nearby...'}</p></div></div></div>`;
                 } else {
                      filtered.forEach(p => {
-                         const rawMins = Math.round(p.calculatedDistance * 20); let walkText = rawMins === 0 ? "Right beside you!" : `~${rawMins} min walk`;
-                         if (isPro && p.calculatedDistance > 0.5) { walkText = `${p.calculatedDistance.toFixed(1)} miles away`; }
+                         const distLabel = app.formatApproxDistance(p.calculatedDistanceKm);
                          const rankInfo = app.getRank(p.elo);
                          html += `
                             <div data-player-id="${app.escapeAttr(p.id)}" onclick="app.selectPlayer(this.dataset.playerId)" class="w-[85vw] max-w-[320px] bg-neutral-900/95 backdrop-blur-xl border ${p.isPremium ? 'border-yellow-500/50' : 'border-neutral-800'} rounded-3xl p-5 shadow-2xl shrink-0 snap-center cursor-pointer hover:border-blue-500/50 transition-colors relative overflow-hidden flex flex-col pointer-events-auto">
                                 <div class="absolute top-0 left-0 w-full h-1 ${state.radarFilters.rankedMode ? 'bg-yellow-500' : (p.isPremium ? 'bg-gradient-to-r from-yellow-400 to-yellow-600' : 'bg-blue-500')}"></div>
-                                <div class="flex items-center space-x-4 mb-4 mt-1 min-w-0"><div class="relative shrink-0"><img src="${app.escapeAttr(p.avatar)}" alt="${app.escapeAttr(p.name)}" class="w-14 h-14 rounded-full object-cover border-2 ${p.hasRanked ? rankInfo.border : 'border-neutral-700'} ${p.hasRanked ? rankInfo.glow : ''}" /><div class="absolute -bottom-1 -right-1 bg-neutral-950 border border-neutral-800 text-neutral-300 text-[9px] font-black px-1 py-0.5 rounded-md flex items-center z-10"><i data-lucide="trophy" class="w-2.5 h-2.5 mr-0.5 text-yellow-500"></i> ${app.clean((p.elo ?? 1200).toString())}</div>${p.isPremium ? `<div class="absolute -top-1 -left-1 bg-neutral-900 border border-yellow-500 rounded-full p-0.5 z-10 text-yellow-500 shadow-sm"><i data-lucide="sparkles" class="w-3 h-3"></i></div>` : ''}</div><div class="overflow-hidden flex-1 min-w-0"><h4 class="font-bold text-white text-lg truncate flex items-center gap-1">${app.clean(p.name)}</h4>${p.hasRanked ? `<p class="text-[10px] font-black uppercase tracking-wider ${rankInfo.color} mb-1 truncate flex items-center"><i data-lucide="${rankInfo.icon}" class="w-3 h-3 mr-1"></i> ${rankInfo.name}</p>` : ''}<p class="text-xs ${p.isPremium && p.calculatedDistance > 0.5 ? 'text-purple-400' : 'text-yellow-500'} font-bold flex items-center truncate"><i data-lucide="${p.isPremium && p.calculatedDistance > 0.5 ? 'car' : 'footprints'}" class="h-3.5 w-3.5 mr-1 shrink-0"></i> <span class="truncate">${walkText}</span></p></div></div>
+                                <div class="flex items-center space-x-4 mb-4 mt-1 min-w-0"><div class="relative shrink-0"><img src="${app.escapeAttr(p.avatar)}" alt="${app.escapeAttr(p.name)}" class="w-14 h-14 rounded-full object-cover border-2 ${rankInfo.border} ${rankInfo.glow}" /><div class="absolute -bottom-1 -right-1 bg-neutral-950 border border-neutral-800 text-neutral-300 text-[9px] font-black px-1 py-0.5 rounded-md flex items-center z-10"><i data-lucide="trophy" class="w-2.5 h-2.5 mr-0.5 text-yellow-500"></i> ${app.clean((p.elo ?? 1200).toString())}</div>${p.isPremium ? `<div class="absolute -top-1 -left-1 bg-neutral-900 border border-yellow-500 rounded-full p-0.5 z-10 text-yellow-500 shadow-sm"><i data-lucide="sparkles" class="w-3 h-3"></i></div>` : ''}</div><div class="overflow-hidden flex-1 min-w-0"><h4 class="font-bold text-white text-lg truncate flex items-center gap-1.5">${app.clean(p.name)}${p.isBot ? '<span class="bg-neutral-700 text-neutral-200 text-[9px] font-black uppercase px-1.5 py-0.5 rounded shrink-0">BOT</span>' : ''}</h4><p class="text-[10px] font-black uppercase tracking-wider ${rankInfo.color} mb-1 truncate flex items-center"><i data-lucide="${rankInfo.icon}" class="w-3 h-3 mr-1"></i> ${rankInfo.name}</p><p class="text-xs text-yellow-500 font-bold flex items-center truncate"><i data-lucide="map-pin" class="h-3.5 w-3.5 mr-1 shrink-0"></i> <span class="truncate">${distLabel}</span></p></div></div>
                                 <div class="bg-neutral-950/80 rounded-xl p-3.5 text-xs sm:text-sm text-neutral-400 border border-neutral-800 line-clamp-2">"${app.clean(p.status)}"</div>
                             </div>
                          `;
@@ -2877,10 +2993,10 @@
                 }
                 html += `</div>
                         <div class="px-4 w-full pointer-events-none">
-                            <div class="pointer-events-auto max-w-lg mx-auto bg-neutral-900/95 backdrop-blur-xl border border-neutral-800 rounded-3xl p-4 sm:p-5 shadow-2xl flex justify-between items-center w-full">
-                                <div class="flex items-center gap-3 overflow-hidden min-w-0"><div class="w-10 h-10 rounded-full bg-blue-500/20 flex items-center justify-center border border-blue-500/30 shrink-0"><i data-lucide="radar" class="h-5 w-5 text-blue-500"></i></div><div class="overflow-hidden pr-2 min-w-0"><h3 class="font-black text-white text-sm sm:text-base leading-tight truncate">Radar Active</h3><p class="text-[10px] sm:text-xs text-blue-400 font-bold truncate mt-0.5">${(state.myProfile.isIncognito === true || state.myProfile.isIncognito === 'true') ? 'You are completely hidden' : 'Visible to nearby players'}</p></div></div>
+                            <div class="pointer-events-auto max-w-lg mx-auto bg-neutral-900/95 backdrop-blur-xl border border-neutral-800 rounded-3xl p-4 sm:p-5 shadow-2xl flex justify-between items-center w-full gap-2">
+                                <div class="flex items-center gap-3 overflow-hidden min-w-0"><div class="w-10 h-10 rounded-full bg-blue-500/20 flex items-center justify-center border border-blue-500/30 shrink-0"><i data-lucide="radar" class="h-5 w-5 text-blue-500"></i></div><div class="overflow-hidden pr-2 min-w-0"><h3 class="font-black text-white text-sm sm:text-base leading-tight truncate">Radar Active</h3><p class="text-[10px] sm:text-xs text-blue-400 font-bold truncate mt-0.5">${(state.myProfile.isIncognito === true || state.myProfile.isIncognito === 'true') ? 'Hidden from the map' : 'Approximate area visible (~1 km)'}</p></div></div>
                                 <div class="flex items-center gap-2 shrink-0">
-                                    ${isPro ? `<button onclick="app.toggleIncognito()" class="${(state.myProfile.isIncognito === true || state.myProfile.isIncognito === 'true') ? 'bg-purple-600 text-white border-purple-500 shadow-[0_0_15px_rgba(147,51,234,0.4)]' : 'bg-neutral-800 text-neutral-400 hover:text-white border-neutral-700'} px-3 py-2 sm:py-3 rounded-xl transition-colors shrink-0 flex items-center justify-center border" title="Incognito Mode"><i data-lucide="ghost" class="h-4 w-4 sm:h-5 sm:w-5"></i></button>` : ''}
+                                    <button onclick="app.toggleIncognito()" class="${(state.myProfile.isIncognito === true || state.myProfile.isIncognito === 'true') ? 'bg-purple-600 text-white border-purple-500 shadow-[0_0_15px_rgba(147,51,234,0.4)]' : 'bg-neutral-800 text-neutral-300 hover:text-white border-neutral-700'} px-3 py-2 sm:py-3 rounded-xl transition-colors shrink-0 flex items-center gap-1.5 border text-xs font-bold" title="Hide me from the map"><i data-lucide="eye-off" class="h-4 w-4"></i><span class="hidden sm:inline">${(state.myProfile.isIncognito === true || state.myProfile.isIncognito === 'true') ? 'Hidden' : 'Hide me'}</span></button>
                                     <button onclick="app.goOffline()" class="bg-red-500/10 text-red-500 border border-red-500/30 px-4 sm:px-5 py-2 sm:py-3 rounded-xl font-black text-xs sm:text-sm uppercase tracking-wider hover:bg-red-500/20 transition-colors shrink-0">Go Offline</button>
                                 </div>
                             </div>
@@ -2893,24 +3009,34 @@
 
         function templateProfile() {
             const p = state.selectedPlayer; if (!p) return '';
-            const mapQuery = app.clean(formatLocation(p.baseLocation)); const rankInfo = app.getRank(p.elo); const progress = p.hasRanked ? Math.min(100, Math.max(0, ((p.elo - rankInfo.min) / (rankInfo.next - rankInfo.min)) * 100)) : 0; const losses = p.losses || 0; const totalGames = (p.wins || 0) + losses; const winRate = totalGames > 0 ? Math.round(((p.wins || 0) / totalGames) * 100) : 0;
+            const rankInfo = app.getRank(p.elo); const progress = Math.min(100, Math.max(0, (((p.elo ?? 1200) - rankInfo.min) / (rankInfo.next - rankInfo.min)) * 100)); const losses = p.losses || 0; const totalGames = (p.wins || 0) + losses; const winRate = totalGames > 0 ? Math.round(((p.wins || 0) / totalGames) * 100) : 0;
+            const isBlocked = (state.blockedUsers || []).some(b => b.userId === p.id);
+            const isMe = p.id === state.user?.uid;
             return `
                 <div class="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 animate-in slide-in-from-bottom-4 duration-300 w-full flex-1 pointer-events-auto">
                     <div class="flex justify-between items-center mb-4 sm:mb-6">
                         <button onclick="app.setView('radar')" class="flex items-center text-sm font-bold text-neutral-400 hover:text-yellow-500 group uppercase tracking-wider"><i data-lucide="chevron-left" class="h-4 w-4 mr-1 group-hover:-translate-x-1 transition-transform"></i> Back</button>
+                        ${!isMe ? `
+                            <div class="flex items-center gap-2">
+                                <button data-uid="${app.escapeAttr(p.id)}" data-name="${app.escapeAttr(p.name)}" onclick="app.openReportModal(this.dataset.uid, this.dataset.name)" class="flex items-center gap-1.5 text-xs font-bold text-neutral-300 hover:text-red-400 bg-neutral-900 border border-neutral-800 px-3 py-1.5 rounded-lg uppercase tracking-wider transition-colors"><i data-lucide="flag" class="h-3.5 w-3.5"></i> Report</button>
+                                ${isBlocked
+                                    ? `<button data-uid="${app.escapeAttr(p.id)}" onclick="app.unblockUser(this.dataset.uid)" class="flex items-center gap-1.5 text-xs font-bold text-yellow-400 bg-yellow-500/10 border border-yellow-500/40 px-3 py-1.5 rounded-lg uppercase tracking-wider transition-colors"><i data-lucide="shield-off" class="h-3.5 w-3.5"></i> Unblock</button>`
+                                    : `<button data-uid="${app.escapeAttr(p.id)}" data-name="${app.escapeAttr(p.name)}" onclick="app.blockUser(this.dataset.uid, this.dataset.name)" class="flex items-center gap-1.5 text-xs font-bold text-red-400 hover:bg-red-500/20 bg-red-500/10 border border-red-500/30 px-3 py-1.5 rounded-lg uppercase tracking-wider transition-colors"><i data-lucide="ban" class="h-3.5 w-3.5"></i> Block</button>`}
+                            </div>
+                        ` : ''}
                     </div>
-                    ${p.hasRanked ? `<div class="mb-6 sm:mb-8 bg-neutral-900 border ${rankInfo.border} rounded-3xl p-6 sm:p-8 flex flex-col sm:flex-row items-center sm:justify-between gap-6 shadow-2xl relative overflow-hidden ${rankInfo.glow}"><div class="flex items-center gap-4"><div class="w-16 h-16 sm:w-20 sm:h-20 ${rankInfo.bg} rounded-2xl border ${rankInfo.border} flex items-center justify-center shrink-0 relative"><i data-lucide="${rankInfo.icon}" class="w-10 h-10 sm:w-12 sm:h-12 ${rankInfo.color}"></i></div><div><div class="text-xs font-black text-neutral-500 uppercase tracking-widest mb-1">Current Rank</div><h2 class="text-2xl sm:text-3xl font-black ${rankInfo.color} uppercase tracking-tight flex items-center">${rankInfo.name} <span class="ml-3 text-white flex items-center"><i data-lucide="trophy" class="w-6 h-6 mr-1.5 text-yellow-500"></i>${app.clean((p.elo ?? 1200).toString())}</span></h2></div></div><div class="w-full sm:w-64 shrink-0"><div class="flex justify-between text-[10px] font-bold text-neutral-500 uppercase tracking-wider mb-2"><span>${rankInfo.min}</span><span>Next: ${rankInfo.next}</span></div><div class="h-3 w-full bg-neutral-950 rounded-full border border-neutral-800 overflow-hidden"><div class="h-full ${rankInfo.bg.replace('/20','')} transition-all duration-1000" style="width: ${progress}%"></div></div></div></div>` : ''}
+                    <div class="mb-6 sm:mb-8 bg-neutral-900 border ${rankInfo.border} rounded-3xl p-6 sm:p-8 flex flex-col sm:flex-row items-center sm:justify-between gap-6 shadow-2xl relative overflow-hidden ${rankInfo.glow}"><div class="flex items-center gap-4"><div class="w-16 h-16 sm:w-20 sm:h-20 ${rankInfo.bg} rounded-2xl border ${rankInfo.border} flex items-center justify-center shrink-0 relative"><i data-lucide="${rankInfo.icon}" class="w-10 h-10 sm:w-12 sm:h-12 ${rankInfo.color}"></i></div><div><div class="text-xs font-black text-neutral-500 uppercase tracking-widest mb-1">Current Rank</div><h2 class="text-2xl sm:text-3xl font-black ${rankInfo.color} uppercase tracking-tight flex items-center">${rankInfo.name} <span class="ml-3 text-white flex items-center"><i data-lucide="trophy" class="w-6 h-6 mr-1.5 text-yellow-500"></i>${app.clean((p.elo ?? 1200).toString())}</span></h2></div></div><div class="w-full sm:w-64 shrink-0"><div class="flex justify-between text-[10px] font-bold text-neutral-500 uppercase tracking-wider mb-2"><span>${rankInfo.min}</span><span>Next: ${rankInfo.next}</span></div><div class="h-3 w-full bg-neutral-950 rounded-full border border-neutral-800 overflow-hidden"><div class="h-full ${rankInfo.bg.replace('/20','')} transition-all duration-1000" style="width: ${progress}%"></div></div></div></div>
                     <div class="bg-neutral-900/90 backdrop-blur-md rounded-3xl p-6 sm:p-8 border border-neutral-800 shadow-xl relative overflow-hidden mb-6 sm:mb-8">
                         <div class="flex flex-col sm:flex-row items-start gap-4 sm:gap-6 min-w-0">
-                            <div class="relative shrink-0"><img src="${app.escapeAttr(p.avatar)}" alt="${app.escapeAttr(p.name)}" class="w-20 h-20 sm:w-32 sm:h-32 rounded-2xl object-cover border-2 ${p.isPremium ? 'border-yellow-500 glow-premium' : (p.hasRanked ? rankInfo.border : 'border-neutral-700')} shadow-lg" /></div>
-                            <div class="flex-1 mt-1 sm:mt-2 w-full overflow-hidden min-w-0"><h1 class="text-xl sm:text-4xl font-black text-white mb-2 flex items-center gap-2 sm:gap-3 flex-wrap min-w-0"><span class="truncate max-w-full min-w-0">${app.clean(p.name)}</span></h1><div class="flex flex-wrap gap-2 mt-2"><span class="bg-neutral-950 border border-yellow-500/30 text-yellow-500 px-3 py-1 rounded-full text-[10px] sm:text-xs font-black uppercase flex items-center shadow-[0_0_10px_rgba(234,179,8,0.1)] shrink-0"><i data-lucide="trophy" class="h-3.5 w-3.5 mr-1.5"></i> ${p.wins || 0} Wins</span><span class="bg-neutral-950 border border-red-500/30 text-red-400 px-3 py-1 rounded-full text-[10px] sm:text-xs font-black uppercase flex items-center shrink-0"><i data-lucide="x-circle" class="h-3.5 w-3.5 mr-1.5"></i> ${losses} Losses</span><span class="bg-neutral-950 border border-green-500/30 text-green-400 px-3 py-1 rounded-full text-[10px] sm:text-xs font-black uppercase flex items-center shrink-0"><i data-lucide="percent" class="h-3.5 w-3.5 mr-1.5"></i> ${winRate}% Win Rate</span></div></div>
+                            <div class="relative shrink-0"><img src="${app.escapeAttr(p.avatar)}" alt="${app.escapeAttr(p.name)}" class="w-20 h-20 sm:w-32 sm:h-32 rounded-2xl object-cover border-2 ${p.isPremium ? 'border-yellow-500 glow-premium' : rankInfo.border} shadow-lg" /></div>
+                            <div class="flex-1 mt-1 sm:mt-2 w-full overflow-hidden min-w-0"><h1 class="text-xl sm:text-4xl font-black text-white mb-2 flex items-center gap-2 sm:gap-3 flex-wrap min-w-0"><span class="truncate max-w-full min-w-0">${app.clean(p.name)}</span>${p.isBot ? '<span class="bg-neutral-700 text-neutral-200 text-xs font-black uppercase px-2 py-0.5 rounded">BOT</span>' : ''}</h1><div class="flex flex-wrap gap-2 mt-2"><span class="bg-neutral-950 border border-yellow-500/30 text-yellow-500 px-3 py-1 rounded-full text-[10px] sm:text-xs font-black uppercase flex items-center shadow-[0_0_10px_rgba(234,179,8,0.1)] shrink-0"><i data-lucide="trophy" class="h-3.5 w-3.5 mr-1.5"></i> ${p.wins || 0} Wins</span><span class="bg-neutral-950 border border-red-500/30 text-red-400 px-3 py-1 rounded-full text-[10px] sm:text-xs font-black uppercase flex items-center shrink-0"><i data-lucide="x-circle" class="h-3.5 w-3.5 mr-1.5"></i> ${losses} Losses</span><span class="bg-neutral-950 border border-green-500/30 text-green-400 px-3 py-1 rounded-full text-[10px] sm:text-xs font-black uppercase flex items-center shrink-0"><i data-lucide="percent" class="h-3.5 w-3.5 mr-1.5"></i> ${winRate}% Win Rate</span></div></div>
                         </div>
                         <div class="mt-6 sm:mt-8 bg-yellow-500/5 border border-yellow-500/20 p-4 sm:p-5 rounded-2xl"><p class="text-base sm:text-xl font-bold text-white italic break-words">"${app.clean(p.status)}"</p></div>
                     </div>
                     <div class="grid grid-cols-1 gap-6 sm:gap-8 mb-12">
                         <div class="bg-neutral-900/90 backdrop-blur-md rounded-3xl p-6 sm:p-8 border border-neutral-800 shadow-xl flex flex-col justify-between">
-                            <button onclick="app.openMatchModal()" ${!p.isOnline || (p.isIncognito === true || p.isIncognito === 'true') ? 'disabled' : ''} class="w-full ${p.isOnline && (p.isIncognito !== true && p.isIncognito !== 'true') ? 'bg-blue-600 hover:bg-blue-500 text-white shadow-[0_0_20px_rgba(37,99,235,0.3)]' : 'bg-neutral-800 text-neutral-500 cursor-not-allowed'} py-3 sm:py-4 rounded-xl font-black text-base sm:text-lg transition-colors uppercase tracking-wide shrink-0">
-                                ${p.isOnline && (p.isIncognito !== true && p.isIncognito !== 'true') ? 'Challenge Player' : 'Player Offline'}
+                            <button onclick="app.openMatchModal()" ${isBlocked || !p.isOnline || (p.isIncognito === true || p.isIncognito === 'true') ? 'disabled' : ''} class="w-full ${!isBlocked && p.isOnline && (p.isIncognito !== true && p.isIncognito !== 'true') ? 'bg-blue-600 hover:bg-blue-500 text-white shadow-[0_0_20px_rgba(37,99,235,0.3)]' : 'bg-neutral-800 text-neutral-500 cursor-not-allowed'} py-3 sm:py-4 rounded-xl font-black text-base sm:text-lg transition-colors uppercase tracking-wide shrink-0">
+                                ${isBlocked ? 'User Blocked' : (p.isOnline && (p.isIncognito !== true && p.isIncognito !== 'true') ? 'Challenge Player' : 'Player Offline')}
                             </button>
                         </div>
                     </div>
@@ -2949,11 +3075,16 @@
                             </div>
                             <div class="text-xs font-black uppercase px-2 py-1 rounded ${msg.status === 'accepted' ? 'bg-green-500/20 text-green-500' : (msg.status === 'pending' ? 'bg-yellow-500/20 text-yellow-500' : 'bg-neutral-800 text-neutral-400')}">${app.clean(msg.status)}</div>
                         </div>
-                        <div class="bg-neutral-950 p-3 rounded-xl border border-neutral-800 mb-4 text-sm text-neutral-300">
+                        <div class="bg-neutral-950 p-3 rounded-xl border border-neutral-800 mb-3 text-sm text-neutral-300">
                             <span class="text-yellow-500 font-bold mr-1">Location:</span> ${app.clean(msg.location)}<br>
                             <span class="text-yellow-500 font-bold mr-1">Time:</span> ${app.clean(msg.time)}<br>
                             <span class="text-yellow-500 font-bold mr-1">Format:</span> ${app.clean(msg.format)}
                         </div>
+                        ${(msg.status === 'pending' || msg.status === 'accepted') ? `
+                        <div class="bg-blue-500/10 border border-blue-500/25 rounded-xl px-3 py-2 mb-3 text-[11px] text-blue-200 flex items-start gap-2">
+                            <i data-lucide="shield" class="w-3.5 h-3.5 text-blue-400 shrink-0 mt-0.5"></i>
+                            <span>Meet in public places, tell a friend, and cancel any time. <a href="/safety" target="_blank" rel="noopener" class="underline text-yellow-400 font-bold">Safety tips</a></span>
+                        </div>` : ''}
                         <div class="flex gap-2">
                             ${msg.status === 'pending' && !isSender ? `
                                 <button data-msg-id="${app.escapeAttr(msg.id)}" onclick="app.acceptMatch(this.dataset.msgId)" class="flex-1 bg-yellow-500 hover:bg-yellow-400 text-neutral-900 font-black py-2 rounded-lg text-sm uppercase transition-colors">Accept Challenge</button>
@@ -2999,7 +3130,8 @@
                 <div class="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-4 bg-neutral-950/80 backdrop-blur-md pointer-events-auto">
                     <div class="bg-neutral-900 border border-neutral-800 sm:rounded-3xl w-full h-[100dvh] sm:h-[80vh] max-w-lg flex flex-col shadow-2xl relative overflow-hidden">
                         <div class="p-4 border-b border-neutral-800 flex justify-between items-center bg-neutral-950 shrink-0 shadow-md z-10">
-                            <div class="flex items-center gap-3"><button onclick="app.closeChat()" class="text-neutral-400 hover:text-white"><i data-lucide="arrow-left" class="w-5 h-5"></i></button><h3 class="font-black text-white text-lg">${app.clean(otherName)}</h3></div>
+                            <div class="flex items-center gap-3"><button onclick="app.closeChat()" aria-label="Close chat" class="text-neutral-400 hover:text-white"><i data-lucide="arrow-left" class="w-5 h-5"></i></button><h3 class="font-black text-white text-lg">${app.clean(otherName)}</h3></div>
+                            <button data-uid="${app.escapeAttr(chat.senderId === state.user.uid ? chat.recipientId : chat.senderId)}" data-name="${app.escapeAttr(otherName)}" onclick="app.openReportModal(this.dataset.uid, this.dataset.name)" class="text-xs font-bold text-neutral-400 hover:text-red-400 flex items-center gap-1 uppercase"><i data-lucide="flag" class="w-3.5 h-3.5"></i> Report</button>
                         </div>
                         <div id="chat-scroll-box" class="flex-1 overflow-y-auto p-4 bg-neutral-950/50 flex flex-col">${logsHtml}</div>
                         <div class="p-3 border-t border-neutral-800 bg-neutral-950 shrink-0">
@@ -3039,6 +3171,10 @@
                                 <label class="block text-xs font-bold text-neutral-400 mb-1 uppercase">Message</label>
                                 <textarea id="match-text" oninput="app.updateMatchForm('text', this.value)" class="w-full bg-neutral-950 border border-neutral-700 p-3 rounded-xl text-white outline-none focus:border-yellow-500 text-sm resize-none" rows="2">${app.escapeAttr(md.text)}</textarea>
                             </div>
+                            <div class="bg-blue-500/10 border border-blue-500/25 rounded-xl p-3 text-[11px] text-blue-200 flex items-start gap-2">
+                                <i data-lucide="shield" class="w-4 h-4 text-blue-400 shrink-0 mt-0.5"></i>
+                                <span><strong>Meetup safety:</strong> Meet in public places, tell a friend where you're going, and cancel any time. <a href="/safety" target="_blank" rel="noopener" class="text-yellow-400 underline font-bold">Safety guide</a></span>
+                            </div>
                             <button onclick="app.sendMatchRequest()" id="btn-send-match" class="w-full bg-yellow-500 hover:bg-yellow-400 text-neutral-900 font-black py-3.5 rounded-xl uppercase tracking-wide transition-colors mt-2 shadow-[0_0_15px_rgba(234,179,8,0.3)]">Send Challenge</button>
                         </div>
                     </div>
@@ -3048,14 +3184,38 @@
 
         function templateEditor() {
             const fd = state.editorData; const isSaving = fd.saving;
+            const isHidden = state.myProfile?.isIncognito === true || state.myProfile?.isIncognito === 'true';
+            const blockedHtml = (state.blockedUsers && state.blockedUsers.length > 0)
+                ? state.blockedUsers.map(b => `
+                    <div class="flex items-center justify-between bg-neutral-950 border border-neutral-800 rounded-xl px-3 py-2">
+                        <span class="text-xs font-bold text-neutral-200 truncate mr-2">${app.clean(b.name || b.userId)}</span>
+                        <button data-uid="${app.escapeAttr(b.userId)}" onclick="app.unblockUser(this.dataset.uid)" class="text-[11px] font-black text-yellow-400 hover:text-yellow-300 uppercase shrink-0">Unblock</button>
+                    </div>`).join('')
+                : `<p class="text-xs text-neutral-500 italic">No blocked users.</p>`;
             return `
                 <div class="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-4 bg-neutral-950/80 backdrop-blur-md">
                     <div class="bg-neutral-900 border border-neutral-800 sm:rounded-3xl w-full h-[100dvh] sm:h-auto sm:max-h-[90vh] max-w-lg flex flex-col shadow-2xl relative overflow-hidden">
-                        <div class="p-4 sm:p-6 border-b border-neutral-800 flex justify-between items-center bg-neutral-950 shrink-0"><h3 class="text-lg sm:text-xl font-black text-white uppercase tracking-wide truncate pr-4">Edit Profile</h3><button onclick="app.closeEditor()" class="text-neutral-500 hover:text-white bg-neutral-800 rounded-full p-1.5 shrink-0"><i data-lucide="x" class="h-5 w-5"></i></button></div>
-                        <div class="p-4 sm:p-6 space-y-4 sm:space-y-6 flex-1 min-h-0 overflow-y-auto w-full">
-                            <div><label class="block text-xs sm:text-sm font-bold text-neutral-400 mb-1 sm:mb-2 uppercase tracking-wider">Display Name</label><input type="text" id="editor-name" value="${app.escapeAttr(fd.name)}" oninput="app.updateEditor('name', this.value)" class="w-full p-3 sm:p-3.5 rounded-xl border border-neutral-700 bg-neutral-950 text-white focus:ring-1 focus:ring-yellow-500 outline-none text-sm sm:text-base min-w-0"></div>
-                            <div><label class="block text-xs sm:text-sm font-bold text-neutral-400 mb-1 sm:mb-2 uppercase tracking-wider">Status Statement</label><input type="text" id="editor-status" value="${app.escapeAttr(fd.status)}" oninput="app.updateEditor('status', this.value)" class="w-full p-3 sm:p-3.5 rounded-xl border border-neutral-700 bg-neutral-950 text-white focus:ring-1 focus:ring-yellow-500 outline-none text-sm sm:text-base placeholder:truncate min-w-0"></div>
-                            <div class="pt-4 sm:pt-6 border-t border-neutral-800 mt-4 sm:mt-6 shrink-0"><button onclick="app.signOut()" class="w-full bg-red-500/10 text-red-500 py-3 sm:py-3.5 rounded-xl font-black text-xs sm:text-sm hover:bg-red-500/20 uppercase tracking-wide border border-red-500/30 transition-colors">Log Out Account</button></div>
+                        <div class="p-4 sm:p-6 border-b border-neutral-800 flex justify-between items-center bg-neutral-950 shrink-0"><h3 class="text-lg sm:text-xl font-black text-white uppercase tracking-wide truncate pr-4">Profile &amp; Privacy Settings</h3><button onclick="app.closeEditor()" aria-label="Close settings" class="text-neutral-500 hover:text-white bg-neutral-800 rounded-full p-1.5 shrink-0"><i data-lucide="x" class="h-5 w-5"></i></button></div>
+                        <div class="p-4 sm:p-6 space-y-4 sm:space-y-5 flex-1 min-h-0 overflow-y-auto w-full">
+                            <div><label for="editor-name" class="block text-xs sm:text-sm font-bold text-neutral-400 mb-1 sm:mb-2 uppercase tracking-wider">Display Name</label><input type="text" id="editor-name" value="${app.escapeAttr(fd.name)}" oninput="app.updateEditor('name', this.value)" class="w-full p-3 sm:p-3.5 rounded-xl border border-neutral-700 bg-neutral-950 text-white focus:ring-1 focus:ring-yellow-500 outline-none text-sm sm:text-base min-w-0"></div>
+                            <div><label for="editor-status" class="block text-xs sm:text-sm font-bold text-neutral-400 mb-1 sm:mb-2 uppercase tracking-wider">Status Statement</label><input type="text" id="editor-status" value="${app.escapeAttr(fd.status)}" oninput="app.updateEditor('status', this.value)" class="w-full p-3 sm:p-3.5 rounded-xl border border-neutral-700 bg-neutral-950 text-white focus:ring-1 focus:ring-yellow-500 outline-none text-sm sm:text-base placeholder:truncate min-w-0"></div>
+                            <div class="bg-neutral-950 border border-neutral-800 rounded-2xl p-4 flex items-center justify-between gap-3">
+                                <div>
+                                    <div class="text-xs font-black text-white uppercase tracking-wider">Hide me from the map</div>
+                                    <div class="text-[11px] text-neutral-400 mt-0.5">Free for everyone. Hides your area circle on the Radar.</div>
+                                </div>
+                                <button onclick="app.toggleIncognito()" class="${isHidden ? 'bg-purple-600 text-white' : 'bg-neutral-800 text-neutral-300'} px-3.5 py-2 rounded-xl text-xs font-black uppercase shrink-0 transition-colors">${isHidden ? 'Hidden' : 'Visible'}</button>
+                            </div>
+                            <div class="pt-2 border-t border-neutral-800">
+                                <h4 class="text-xs font-black text-neutral-400 uppercase tracking-wider mb-2">Blocked Users</h4>
+                                <div class="space-y-2">${blockedHtml}</div>
+                            </div>
+                            <div class="pt-2 border-t border-neutral-800 flex justify-center gap-4 text-xs font-bold text-neutral-400">
+                                <a href="/terms" target="_blank" rel="noopener" class="hover:text-yellow-400">Terms</a>
+                                <a href="/privacy" target="_blank" rel="noopener" class="hover:text-yellow-400">Privacy</a>
+                                <a href="/safety" target="_blank" rel="noopener" class="hover:text-yellow-400">Meetup Safety</a>
+                            </div>
+                            <div class="pt-3 border-t border-neutral-800 shrink-0"><button onclick="app.signOut()" class="w-full bg-red-500/10 text-red-500 py-3 sm:py-3.5 rounded-xl font-black text-xs sm:text-sm hover:bg-red-500/20 uppercase tracking-wide border border-red-500/30 transition-colors">Log Out Account</button></div>
                         </div>
                         <div class="p-4 sm:p-6 border-t border-neutral-800 bg-neutral-950 shrink-0 pb-8 sm:pb-6"><button onclick="app.saveProfile()" class="w-full bg-yellow-500 text-neutral-950 py-3 sm:py-4 rounded-xl font-black text-base sm:text-lg hover:bg-yellow-400 uppercase tracking-wide transition-colors">${isSaving ? 'Saving...' : 'Save Profile'}</button></div>
                     </div>
@@ -3075,8 +3235,8 @@
             state.mainSubView = view;
             updateMainView();
         };
-        app.openLeaderboard = () => { if (!state.myProfile.hasRanked) { state.rankedPromoOpen = true; renderModals(); return; } app.setView('leaderboard'); };
-        app.openPremiumPromo = () => { state.premiumPromoOpen = true; renderModals(); };
+        app.openLeaderboard = () => { app.setView('leaderboard'); };
+        app.openPremiumPromo = () => { if (!APP_CONFIG.billingEnabled) return; state.premiumPromoOpen = true; renderModals(); };
         app.closePremiumPromo = () => { state.premiumPromoOpen = false; renderModals(); };
 
         app.patchProfile = async (updates) => {
@@ -3112,59 +3272,150 @@
             } catch (e) {}
         };
 
-        app.simulatePremiumPurchase = async () => {
+        app.startCheckout = async (tier) => {
             if (!state.user) return;
-            const btn = getEl('btn-buy-premium');
-            if (btn) { btn.disabled = true; btn.innerHTML = `<i data-lucide="loader-2" class="w-5 h-5 animate-spin mx-auto inline"></i> Processing...`; renderIcons(); }
+            const btn = getEl(`btn-checkout-${tier}`);
+            const origText = btn ? btn.innerText : '';
+            if (btn) { btn.disabled = true; btn.innerText = 'Redirecting...'; }
             try {
-                const res = await apiFetch(`/players/${encodeURIComponent(state.user.uid)}/upgrade`, {
+                const res = await apiFetch('/billing/checkout', {
                     method: 'POST',
-                    body: JSON.stringify({ tier: 'pro' })
+                    body: JSON.stringify({ tier })
                 });
+                const data = await res.json().catch(() => ({}));
                 if (!res.ok) {
-                    const errData = await res.json().catch(() => ({}));
-                    app.showToast(errData.detail || "Upgrade failed.", true);
-                    if (btn) { btn.disabled = false; btn.innerText = 'Claim Beta Premium'; }
+                    app.showToast(data.detail || 'Billing checkout unavailable.', true);
                     return;
                 }
-                const data = await res.json();
-                if (data && data.player) state.myProfile = data.player;
-                state.premiumPromoOpen = false; state.rankedPromoOpen = false; state.radarFilters.rankedMode = true;
-                app.showToast("Welcome to Chrono Chess PRO!", false);
-                renderModals(); renderMainContent(); updateNav();
+                if (data.mode === 'free_beta') {
+                    app.showToast(data.message || 'Free beta active — Pro features unlocked!', false);
+                    await app.refreshMyProfile();
+                    state.premiumPromoOpen = false;
+                    renderModals(); renderMainContent(); updateNav();
+                    return;
+                }
+                if (data.url) {
+                    window.location.href = data.url;
+                }
             } catch (e) {
-                app.showToast("Network error during upgrade.", true);
-                if (btn) { btn.disabled = false; btn.innerText = 'Claim Beta Premium'; }
+                app.showToast('Network error starting checkout.', true);
+            } finally {
+                if (btn) { btn.disabled = false; btn.innerText = origText; }
+            }
+        };
+
+        app.openBillingPortal = async () => {
+            try {
+                const res = await apiFetch('/billing/portal', { method: 'POST' });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) return app.showToast(data.detail || 'Billing portal unavailable.', true);
+                if (data.url) window.location.href = data.url;
+            } catch (e) {
+                app.showToast('Network error opening billing portal.', true);
             }
         };
 
         app.setCustomRange = (val) => { state.radarFilters.customRange = val; renderMainContent(); };
-        app.toggleIncognito = async () => { const newState = !state.myProfile.isIncognito; const ok = await app.patchProfile({ isIncognito: newState }); if (ok) { app.showToast(newState ? "Incognito Mode ON" : "Incognito Mode OFF", false); renderMainContent(); } };
-        app.setRankedMode = async (val) => { if (val && !state.myProfile.hasRanked) { state.rankedPromoOpen = true; renderModals(); return; } state.radarFilters.rankedMode = val; renderMainContent(); };
+        app.toggleIncognito = async () => { const newState = !state.myProfile.isIncognito; const ok = await app.patchProfile({ isIncognito: newState }); if (ok) { app.showToast(newState ? "Hidden from the map" : "Visible on the map (approximate area)", false); renderModals(); renderMainContent(); } };
+        app.setRankedMode = (val) => { state.radarFilters.rankedMode = !!val; renderMainContent(); };
         app.closeRankedPromo = () => { state.rankedPromoOpen = false; renderModals(); };
-        app.simulateRankedPurchase = async () => {
+
+        app.requestLocationOptIn = () => {
+            let hasConsent = false;
+            try { hasConsent = localStorage.getItem(LOCATION_CONSENT_KEY) === 'true'; } catch (e) {}
+            if (hasConsent) {
+                app.goOnline(false);
+            } else {
+                state.locationConsentOpen = true;
+                renderModals();
+            }
+        };
+
+        app.confirmLocationOptIn = () => {
+            try { localStorage.setItem(LOCATION_CONSENT_KEY, 'true'); } catch (e) {}
+            state.locationConsentOpen = false;
+            renderModals();
+            app.goOnline(false);
+        };
+
+        app.cancelLocationOptIn = () => {
+            state.locationConsentOpen = false;
+            renderModals();
+        };
+
+        app.fetchBlocks = async () => {
             if (!state.user) return;
-            const btn = getEl('btn-buy-ranked');
-            if (btn) { btn.disabled = true; btn.innerHTML = `<i data-lucide="loader-2" class="w-5 h-5 animate-spin mx-auto inline"></i> Unlocking...`; renderIcons(); }
             try {
-                const res = await apiFetch(`/players/${encodeURIComponent(state.user.uid)}/upgrade`, {
+                const res = await apiFetch('/blocks');
+                if (res.ok) {
+                    state.blockedUsers = await res.json();
+                    if (state.editorData) renderModals();
+                }
+            } catch (e) {}
+        };
+
+        app.blockUser = async (uid, name) => {
+            if (!uid) return;
+            try {
+                const res = await apiFetch(`/blocks/${encodeURIComponent(uid)}`, { method: 'POST' });
+                if (res.ok) {
+                    app.showToast(`Blocked ${name || 'user'}. They can no longer see or contact you.`, false);
+                    await app.fetchBlocks();
+                    await app.fetchPlayers();
+                    await app.fetchMessages();
+                    if (state.selectedPlayer && state.selectedPlayer.id === uid) {
+                        state.selectedPlayer = null;
+                        app.setView('radar');
+                    }
+                }
+            } catch (e) { app.showToast("Failed to block user.", true); }
+        };
+
+        app.unblockUser = async (uid) => {
+            if (!uid) return;
+            try {
+                const res = await apiFetch(`/blocks/${encodeURIComponent(uid)}`, { method: 'DELETE' });
+                if (res.ok) {
+                    app.showToast("User unblocked.", false);
+                    await app.fetchBlocks();
+                    await app.fetchPlayers();
+                    if (state.mainSubView === 'profile') renderMainContent();
+                }
+            } catch (e) { app.showToast("Failed to unblock user.", true); }
+        };
+
+        app.openReportModal = (targetId, targetName) => {
+            state.reportModal = { targetId, targetName: targetName || 'Player', reason: 'harassment', details: '' };
+            renderModals();
+        };
+
+        app.closeReportModal = () => { state.reportModal = null; renderModals(); };
+        app.updateReportModal = (field, val) => { if (state.reportModal) state.reportModal[field] = val; };
+
+        app.submitReport = async () => {
+            if (!state.reportModal || !state.user) return;
+            const btn = getEl('btn-submit-report');
+            if (btn) { btn.disabled = true; btn.innerText = 'Submitting...'; }
+            try {
+                const res = await apiFetch('/report', {
                     method: 'POST',
-                    body: JSON.stringify({ tier: 'ranked' })
+                    body: JSON.stringify({
+                        reporterId: state.user.uid,
+                        reportedUserId: state.reportModal.targetId,
+                        reason: state.reportModal.reason,
+                        details: state.reportModal.details || ''
+                    })
                 });
                 if (!res.ok) {
                     const errData = await res.json().catch(() => ({}));
-                    app.showToast(errData.detail || "Failed to unlock Ranked Mode.", true);
-                    if (btn) { btn.disabled = false; btn.innerText = 'Unlock Now'; }
-                    return;
+                    throw new Error(errData.detail || 'Could not submit report');
                 }
-                const data = await res.json();
-                if (data && data.player) state.myProfile = data.player;
-                state.rankedPromoOpen = false; state.radarFilters.rankedMode = true;
-                app.showToast("Ranked Mode Unlocked!", false);
-                renderModals(); renderMainContent(); updateNav();
+                state.reportModal = null;
+                renderModals();
+                app.showToast("Report submitted to moderators. Thank you.", false);
             } catch (e) {
-                app.showToast("Network error unlocking Ranked Mode.", true);
-                if (btn) { btn.disabled = false; btn.innerText = 'Unlock Now'; }
+                app.showToast(e.message || "Failed to submit report.", true);
+                if (btn) { btn.disabled = false; btn.innerText = 'Submit Report'; }
             }
         };
         app.selectPlayer = (id) => { state.selectedPlayer = state.players.find(p => p.id === id); app.setView('profile'); };
@@ -3204,11 +3455,16 @@
 
         app.handleConnect = async () => {
             const username = getEl('input-username').value.trim();
+            const ageBox = getEl('input-age-confirmed');
             const errEl = getEl('profile-error');
             const btn = getEl('btn-connect');
 
             if (!username) {
                 if (errEl) { errEl.textContent = "Please enter a display name."; errEl.classList.remove('hidden'); }
+                return;
+            }
+            if (ageBox && !ageBox.checked) {
+                if (errEl) { errEl.textContent = `Please confirm you are at least ${APP_CONFIG.minAge} years old to continue.`; errEl.classList.remove('hidden'); }
                 return;
             }
             if (!state.user) return;
@@ -3221,7 +3477,7 @@
 
             const newProfile = {
                 id: uid, name: username, avatar: `https://api.dicebear.com/9.x/bottts-neutral/svg?seed=${encodeURIComponent(seedStr)}&backgroundColor=eab308`,
-                status: 'Looking for a game!', baseLocation: 'Local Area', isOnline: true
+                status: 'Looking for a game!', baseLocation: 'Local Area', isOnline: false, ageConfirmed: true
             };
 
             try {
@@ -3235,10 +3491,10 @@
                 }
                 const data = await res.json();
                 state.myProfile = data.player || newProfile;
-                app.goOnline(true); // Attempt silent GPS update on first connect
                 state.currentView = 'main';
 
                 initWebSocket(uid);
+                app.fetchBlocks();
                 app.fetchMessages();
                 app.fetchPlayers();
 
@@ -3692,6 +3948,7 @@
                     state.myProfile = await res.json();
                     state.currentView = 'main';
                     initWebSocket(user.uid);
+                    app.fetchBlocks();
                     app.fetchMessages();
                     app.fetchPlayers();
                 } else if (res.status === 404) {
@@ -3736,6 +3993,22 @@
             await handleAuthenticatedUser(state.user);
             if (btn) { btn.disabled = false; btn.innerText = 'Retry Connection'; }
         };
+
+        // Load public runtime config (APP_NAME, minAge, free-beta flag, tiers, etc.)
+        (async () => {
+            try {
+                const cfgRes = await fetch(`${API_BASE}/config`);
+                if (cfgRes.ok) {
+                    const cfg = await cfgRes.json();
+                    Object.assign(APP_CONFIG, cfg);
+                    document.title = `${APP_CONFIG.appName} — Local & Online Chess`;
+                    const minAgeEl = getEl('min-age-label');
+                    if (minAgeEl && APP_CONFIG.minAge) minAgeEl.textContent = String(APP_CONFIG.minAge);
+                    const betaBanner = getEl('free-beta-banner');
+                    if (betaBanner) betaBanner.classList.toggle('hidden', !(APP_CONFIG.allowFreeBeta && APP_CONFIG.billingEnabled));
+                }
+            } catch (e) {}
+        })();
 
         if (auth) {
             initAuth().catch(e => console.warn("Initial auth failed:", e));
